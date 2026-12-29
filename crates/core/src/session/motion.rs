@@ -12,7 +12,7 @@ impl Source for IdleScene {
     fn size(&self) -> (u32, u32) {
         (640, 360)
     }
-    fn next(&mut self) -> Result<win::CaptureState<'_>> {
+    fn next(&mut self, _pointer: &watch::Sender<u8>) -> Result<win::CaptureState<'_>> {
         Ok(if std::mem::take(&mut self.first) {
             win::CaptureState::Frame(&self.data)
         } else {
@@ -70,7 +70,7 @@ impl Source for Scene {
     fn size(&self) -> (u32, u32) {
         self.size
     }
-    fn next(&mut self) -> Result<win::CaptureState<'_>> {
+    fn next(&mut self, _pointer: &watch::Sender<u8>) -> Result<win::CaptureState<'_>> {
         let mut times = self.stamps.lock().unwrap();
         let n = times.len();
         times.push(Instant::now());
@@ -99,13 +99,7 @@ impl Source for Scene {
     }
 }
 fn pipe(host: bool, sid: Id, g: Id) -> Arc<Pipe> {
-    Arc::new(Pipe {
-        shared: Active::new(g, host, "motion".into(), sid),
-        geometry: Default::default(),
-        ready: Default::default(),
-        latest: Default::default(),
-        seen: Default::default(),
-    })
+    Pipe::new(Active::new(g, host, "motion".into(), sid))
 }
 fn percentile(v: &[f64], p: usize) -> f64 {
     let mut sorted = v.to_vec();

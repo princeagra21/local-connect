@@ -1,6 +1,6 @@
 {
   "identifier":"com.localconnect.desktop.portable",
   "productName":"Local Connect Portable",
-  "app":{"windows":[{"label":"main","title":"Local Connect Portable 0.1.6","center":true,"width":460,"height":680,"minWidth":340,"minHeight":410,"visible":false}]},
+  "app":{"windows":[{"label":"main","title":"Local Connect Portable 0.1.8","center":true,"width":460,"height":680,"minWidth":340,"minHeight":410,"visible":false}]},
   "bundle":{"active":false}
 }

@@ -16,6 +16,7 @@ use tokio::{
 use win::Copied;
 
 const OFFER_LIMIT: usize = MAX_TEXT + 4096;
+const CLIP_WAIT: Duration = Duration::from_millis(1200);
 struct Busy<'a>(&'a AtomicBool);
 impl Drop for Busy<'_> {
     fn drop(&mut self) {
@@ -27,12 +28,20 @@ fn busy(flag: &AtomicBool) -> Busy<'_> {
     Busy(flag)
 }
 fn regular(p: &Path) -> Result<(FileMeta, File)> {
+    use std::path::Prefix;
     let mut components = p.components();
+    let drive = match components.next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => win::local_drive(letter),
+            _ => false,
+        },
+        _ => false,
+    };
+    ensure!(drive && p.is_absolute(), "Copy files from a local drive.");
     ensure!(
-        matches!(components.next(),Some(Component::Prefix(prefix)) if matches!(prefix.kind(),std::path::Prefix::Disk(letter)if win::local_drive(letter)))
-            && p.is_absolute()
+        components.all(|c| matches!(c, Component::Normal(_) | Component::RootDir)),
+        "Select files directly in Explorer."
     );
-    ensure!(components.all(|c| matches!(c, Component::Normal(_) | Component::RootDir)));
     let name = p
         .file_name()
         .and_then(|n| n.to_str())
@@ -45,14 +54,20 @@ fn regular(p: &Path) -> Result<(FileMeta, File)> {
     for parent in p.ancestors().skip(1) {
         ensure!(
             parent.symlink_metadata()?.file_attributes() & 0x400 == 0,
-            "Links cannot be copied."
+            "Copy regular files outside linked folders."
         )
     }
+    let meta = p.symlink_metadata()?;
+    ensure!(
+        meta.is_file() && meta.file_attributes() & 0x400 == 0,
+        "Select regular files in Explorer."
+    );
     let file = std::fs::OpenOptions::new()
         .read(true)
         .share_mode(1)
         .custom_flags(0x00200000)
-        .open(p)?;
+        .open(p)
+        .map_err(|_| anyhow!("Cannot read file. Close it and copy again."))?;
     let meta = file.metadata()?;
     ensure!(
         meta.is_file() && meta.file_attributes() & 0x400 == 0,
@@ -70,6 +85,14 @@ struct Stage {
     folder: PathBuf,
     paths: Vec<PathBuf>,
     owned: Option<u32>,
+}
+impl Stage {
+    fn expired(&mut self) -> bool {
+        let (Some(seq), Some(first)) = (&mut self.owned, self.paths.first()) else {
+            return false;
+        };
+        *seq != win::sequence() && !win::drop_live(seq, first)
+    }
 }
 impl Drop for Stage {
     fn drop(&mut self) {
@@ -106,6 +129,7 @@ pub(super) async fn outbound(
     let content = match copy {
         Copied::Text(text) => Content::Text(text),
         Copied::Paths(paths) => {
+            p.transfer(0, 0);
             let mut metas = vec![];
             for path in paths {
                 check(a, epoch, clip)?;
@@ -146,12 +170,26 @@ pub(super) async fn outbound(
         tx.write_all(hash.finish().as_ref()).await?;
     }
     tx.finish()?;
-    ensure!(timeout(Duration::from_secs(10), lan::recv::<u64>(&mut ack)).await?? == sequence);
+    ensure!(
+        timeout(Duration::from_secs(10), lan::recv::<u64>(&mut ack)).await?? == sequence,
+        "Transfer unconfirmed. Copy again."
+    );
     p.copied(true, file_count);
     if file_count > 0 {
         p.message("Files ready. Paste in Explorer.")
     }
     Ok(())
+}
+async fn read_generation(cur: u32) -> Result<(u32, Copied)> {
+    let since = Instant::now();
+    loop {
+        let reading = tokio::task::spawn_blocking(move || win::read(cur)).await??;
+        if !matches!(reading.1, Copied::Retry) {
+            return Ok(reading);
+        }
+        ensure!(since.elapsed() < CLIP_WAIT, "Clipboard busy. Copy again.");
+        sleep(Duration::from_millis(20)).await;
+    }
 }
 async fn send_changes(a: &Active, conn: &Connection, mut prev: u32) -> Result<()> {
     let p = &a.progress;
@@ -163,25 +201,44 @@ async fn send_changes(a: &Active, conn: &Connection, mut prev: u32) -> Result<()
         if cur == 0 || cur == prev {
             continue;
         }
-        let copied = tokio::task::spawn_blocking(move || win::read(cur)).await?;
-        p.copy_failed.store(false, Ordering::Release);
-        match copied {
-            Ok(Copied::Retry) => continue,
-            Ok(Copied::Ignore) => (),
-            Ok(copy) => {
+        let mut observed = cur;
+        let result = match read_generation(cur).await {
+            Ok((_, Copied::Ignore)) => Ok(()),
+            Ok((rendered, copy)) => {
+                observed = rendered;
                 seq += 1;
-                if outbound(a, conn, cur, seq, copy).await.is_err() {
-                    p.copy_failed.store(true, Ordering::Release);
-                    p.message("Copy stopped. Use regular files only, up to 100 files and 2 GiB. Copy again.");
-                }
+                outbound(a, conn, rendered, seq, copy).await
             }
-            Err(e) => {
-                p.copy_failed.store(true, Ordering::Release);
-                p.message(&e.to_string())
+            Err(e) => Err(e),
+        };
+        p.copy_failed.store(result.is_err(), Ordering::Release);
+        if let Err(e) = result {
+            // Keep native errors and file paths out of session overlays.
+            if let Some(msg) = e.downcast_ref::<&'static str>() {
+                p.message(msg);
+            } else {
+                p.message("Copy interrupted. Check the other PC and retry.");
             }
         }
-        prev = cur;
-        p.clipboard_sent.store(cur as u64, Ordering::Release);
+        prev = observed;
+        p.clipboard_sent.store(observed as u64, Ordering::Release);
+    }
+}
+async fn publish_ready(
+    a: &Active,
+    epoch: u64,
+    clip: u32,
+    copy: &Copied,
+    mut publish: impl FnMut(u32, &Copied) -> Result<Option<u32>>,
+) -> Result<u32> {
+    let since = Instant::now();
+    loop {
+        check(a, epoch, clip)?;
+        if let Some(seq) = publish(clip, copy)? {
+            return Ok(seq);
+        }
+        ensure!(since.elapsed() < CLIP_WAIT, "Clipboard busy. Copy again.");
+        sleep(Duration::from_millis(20)).await;
     }
 }
 async fn receive_offer(
@@ -191,7 +248,7 @@ async fn receive_offer(
     mut rx: RecvStream,
     seq: &mut u64,
     stage: &mut Option<Stage>,
-    publish: impl FnOnce(u32, &Copied) -> Result<u32>,
+    publish: impl FnMut(u32, &Copied) -> Result<Option<u32>>,
 ) -> Result<()> {
     let p = &a.progress;
     let epoch = p.generation.load(Ordering::SeqCst);
@@ -206,7 +263,8 @@ async fn receive_offer(
         OFFER_LIMIT,
     )?;
     ensure!(
-        offer.session == a.session && offer.sequence > *seq && !p.sending.load(Ordering::Acquire)
+        offer.session == a.session && offer.sequence > *seq && !p.sending.load(Ordering::Acquire),
+        "Another copy is active. Copy again."
     );
     *seq = offer.sequence;
     let mut temp = None;
@@ -217,6 +275,7 @@ async fn receive_offer(
         }
         Content::Files(files) => {
             let total = validate_files(&files)?;
+            p.transfer(0, total);
             let mut done = 0;
             let dir = folder.join(format!("copy-{}", token(nonce())));
             std::fs::create_dir(&dir)?;
@@ -228,7 +287,10 @@ async fn receive_offer(
             let mut buf = vec![0; CHUNK];
             for meta in files {
                 let path = staging.folder.join(meta.name);
-                ensure!(path.parent() == Some(staging.folder.as_path()));
+                ensure!(
+                    path.parent() == Some(staging.folder.as_path()),
+                    "Invalid file name."
+                );
                 let mut f = File::from_std(
                     std::fs::OpenOptions::new()
                         .write(true)
@@ -262,11 +324,13 @@ async fn receive_offer(
             Copied::Paths(paths)
         }
     };
-    ensure!(timeout(Duration::from_secs(2), rx.read(&mut [0]))
-        .await??
-        .is_none());
-    check(a, epoch, clip)?;
-    let written = publish(clip, &copy)?;
+    ensure!(
+        timeout(Duration::from_secs(2), rx.read(&mut [0]))
+            .await??
+            .is_none(),
+        "File verification failed."
+    );
+    let written = publish_ready(a, epoch, clip, &copy, publish).await?;
     p.copied(false, temp.as_ref().map_or(0, |s| s.paths.len()));
     if let Some(data) = &mut temp {
         data.owned = Some(written);
@@ -284,12 +348,13 @@ async fn receive_changes(a: &Active, conn: &Connection, folder: &Path) -> Result
         tokio::select! {
             r=conn.accept_bi()=>{
                 let (tx,rx)=r?;
-                if receive_offer(a,folder,tx,rx,&mut seq,&mut stage,win::publish).await.is_err(){
-                    a.progress.message("Copy interrupted. Check free space and copy again.");
+                if let Err(e) = receive_offer(a,folder,tx,rx,&mut seq,&mut stage,win::publish).await {
+                    a.progress.message(e.downcast_ref::<&'static str>().copied()
+                        .unwrap_or("Copy interrupted. Check free space and retry."));
                 }
             }
             _=sleep(Duration::from_millis(300))=>{
-                if stage.as_ref().and_then(|s|s.owned).is_some_and(|seq|seq!=win::sequence()){stage=None;}
+                if stage.as_mut().is_some_and(Stage::expired) { stage = None; }
             }
         }
     }
@@ -346,7 +411,7 @@ pub(super) async fn exercise(
                             }
                             _ => anyhow::bail!("Unexpected test clipboard payload"),
                         }
-                        Ok(0)
+                        Ok(Some(0))
                     },
                 )
                 .await
@@ -399,7 +464,9 @@ mod tests {
             &two,
             (0..=255u8).cycle().take(CHUNK * 3 + 7).collect::<Vec<u8>>(),
         )?;
-        let files = vec![one, two];
+        let empty = temp.path().join("empty.bin");
+        std::fs::write(&empty, b"")?;
+        let files = vec![one, two, empty];
         let mut last = 0;
         let send = outbound(
             &sender,
@@ -411,6 +478,7 @@ mod tests {
         let receive = async {
             let (tx, rx) = server.conn.accept_bi().await?;
             let mut stage = None;
+            let mut attempts = 0;
             receive_offer(
                 &receiver,
                 temp.path(),
@@ -420,26 +488,49 @@ mod tests {
                 &mut stage,
                 |_, data| {
                     let Copied::Paths(paths) = data else { panic!() };
-                    assert_eq!(paths.len(), 2);
+                    assert_eq!(paths.len(), 3);
                     for (i, path) in paths.iter().enumerate() {
                         assert_eq!(files[i].file_name(), path.file_name());
                         assert_eq!(std::fs::read(path)?, std::fs::read(&files[i])?);
                     }
-                    Ok(0)
+                    attempts += 1;
+                    Ok((attempts == 3).then_some(0))
                 },
             )
             .await?;
             if let Some(mut files) = stage {
                 files.owned = None;
             }
+            assert_eq!(attempts, 3);
             Ok::<(), anyhow::Error>(())
         };
         timeout(Duration::from_secs(4), async {
             tokio::try_join!(send, receive)
         })
         .await??;
-        assert_eq!(std::fs::read_dir(temp.path())?.count(), 2);
+        assert_eq!(std::fs::read_dir(temp.path())?.count(), 3);
         Ok(())
+    }
+    #[tokio::test]
+    async fn busy_clipboard_stops_on_cancel_or_replacement() {
+        let active = Active::new(nonce(), true, "A".into(), nonce());
+        let copy = Copied::Text("fixture".into());
+        let seq = win::sequence();
+        let mut attempts = 0;
+        let result = publish_ready(&active, 0, seq, &copy, |_, _| {
+            attempts += 1;
+            active.progress.cancel();
+            Ok(None)
+        })
+        .await;
+        assert!(result.is_err());
+        assert_eq!(attempts, 1);
+        let stale = win::sequence().wrapping_sub(1);
+        let result = publish_ready(&active, 1, stale, &copy, |_, _| {
+            panic!("Cannot replace a newer clipboard")
+        })
+        .await;
+        assert!(result.is_err());
     }
     #[test]
     fn handles() {
@@ -447,6 +538,7 @@ mod tests {
         let path = dir.path().join("demo.txt");
         std::fs::write(&path, b"hello").unwrap();
         assert_eq!(regular(&path).unwrap().0.size, 5);
+        assert_eq!(regular(&path.canonicalize().unwrap()).unwrap().0.size, 5);
         assert!(regular(dir.path()).is_err());
         assert!(regular(Path::new(r"\\server\x\test.txt")).is_err());
     }

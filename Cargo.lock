@@ -1956,7 +1956,7 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "lc-core"
-version = "0.1.6"
+version = "0.1.8"
 dependencies = [
  "anyhow",
  "lc-lan",
@@ -1979,7 +1979,7 @@ dependencies = [
 
 [[package]]
 name = "lc-lan"
-version = "0.1.6"
+version = "0.1.8"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1999,7 +1999,7 @@ dependencies = [
 
 [[package]]
 name = "lc-media"
-version = "0.1.6"
+version = "0.1.8"
 dependencies = [
  "anyhow",
  "jpeg-encoder",
@@ -2010,7 +2010,7 @@ dependencies = [
 
 [[package]]
 name = "lc-protocol"
-version = "0.1.6"
+version = "0.1.8"
 dependencies = [
  "anyhow",
  "bincode",
@@ -2021,7 +2021,7 @@ dependencies = [
 
 [[package]]
 name = "lc-storage"
-version = "0.1.6"
+version = "0.1.8"
 dependencies = [
  "anyhow",
  "lc-protocol",
@@ -2032,7 +2032,7 @@ dependencies = [
 
 [[package]]
 name = "lc-windows"
-version = "0.1.6"
+version = "0.1.8"
 dependencies = [
  "anyhow",
  "cc",
@@ -2124,7 +2124,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "local-connect"
-version = "0.1.6"
+version = "0.1.8"
 dependencies = [
  "anyhow",
  "lc-core",

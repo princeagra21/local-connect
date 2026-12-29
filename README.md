@@ -36,7 +36,7 @@
 
 **Windows x64 · Preview** &nbsp; [![Windows CI and release](https://github.com/princeagra21/local-connect/actions/workflows/windows.yml/badge.svg)](https://github.com/princeagra21/local-connect/actions/workflows/windows.yml)
 
-Choose one package per PC from [GitHub Releases](https://github.com/princeagra21/local-connect/releases). Local pairing and reconnect tests have passed. A full session between separate physical PCs over mixed Ethernet and Wi-Fi still needs verification.
+Choose one package per PC from [GitHub Releases](https://github.com/princeagra21/local-connect/releases). See [what changed in 0.1.8](docs/releases/0.1.8.md). Local pairing and reconnect tests have passed. A full session between separate physical PCs over mixed Ethernet and Wi-Fi still needs verification.
 
 | Package | Best for | WebView2 |
 | --- | --- | --- |
@@ -60,7 +60,10 @@ Use two awake, unlocked Windows PCs on the same trusted IPv4 subnet. To compile 
 1. Open **Local Connect** on both PCs. For the portable version, extract the full ZIP first and open **Local-Connect-Portable.exe**.
 2. On the PC you want to control, open **My ID** and check that the intended adapter says **Listening**. If Windows marks your trusted office LAN as Public, review **Trust & remember** on that PC.
 3. On the other PC, choose **Pair** beside the correct computer in **Nearby**. Match the device ID and compare all eight digits. Choose **Codes match** on the controller and **Allow future access** on the host only when they agree.
-4. Double-click the saved computer when it shows **Online**. Press **Ctrl + Alt + Shift + F** to toggle full screen or **Ctrl + Alt + Shift + Q** to disconnect.
+4. Double-click the saved computer when it shows **Online**. Hover over or click the arrow on the left edge for **Minimize**, **Window mode** or **Disconnect**. Use **Show** in Devices to return to your session.
+5. Drag the **Sharing** badge by its dots or label to move it out of the way. To transfer a file, copy it in Explorer after connecting. Wait for **Files ready**, then paste into an Explorer folder on the other PC.
+
+If a saved PC shows **Locked**, double-click it for [Windows sign-in options](docs/USAGE.md#locked-computers). Windows Remote Desktop requires separate permissions.
 
 > [!IMPORTANT]
 > The controller can act as the signed-in Windows user. Both clipboards share eligible new content during a session, including files. Avoid copying secrets while connected. **Stop** ends the session. To remove future access, use **My ID → Who can access this computer → Revoke**.

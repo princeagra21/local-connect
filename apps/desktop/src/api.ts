@@ -124,6 +124,7 @@ export type Op =
   | { type: "rename"; grant: string; name: string }
   | { type: "remove" | "revoke"; grant: string }
   | { type: "open"; grant: string; address?: string }
+  | { type: "windows_sign_in"; grant: string; address: string }
   | { type: "pause" | "startup" | "automatic_discovery"; value: boolean };
 export const send = <T = void>(op: Op) => invoke<T>("intent", { op });
 export const readable = (id: string) => id.match(/.{1,4}/g)?.join("-") || id;

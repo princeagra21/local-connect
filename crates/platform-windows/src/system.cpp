@@ -310,20 +310,21 @@ struct CloseClip
         CloseClipboard();
     }
 };
-extern "C" int lc_read(unsigned seq, wchar_t *data, int cap)
+extern "C" int lc_read(unsigned *seq, wchar_t *data, int cap)
 {
     if (!OpenClipboard(nullptr))
         return -1;
     CloseClip close;
-    if (GetClipboardSequenceNumber() != seq || IsClipboardFormatAvailable(marker()) ||
-        IsClipboardFormatAvailable(RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing")) ||
-        excluded(L"CanIncludeInClipboardHistory") || excluded(L"CanUploadToCloudClipboard"))
+    if (GetClipboardSequenceNumber() != *seq || IsClipboardFormatAvailable(marker()))
         return 0;
+    if (IsClipboardFormatAvailable(RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing")) ||
+        excluded(L"CanIncludeInClipboardHistory") || excluded(L"CanUploadToCloudClipboard"))
+        return IsClipboardFormatAvailable(CF_HDROP) ? -4 : 0;
     if (IsClipboardFormatAvailable(CF_HDROP))
     {
         auto files = static_cast<HDROP>(GetClipboardData(CF_HDROP));
         if (!files)
-            return 0;
+            return -1;
         unsigned count = DragQueryFileW(files, 0xffffffff, nullptr, 0);
         if (!count || count > 100)
             return -2;
@@ -338,13 +339,16 @@ extern "C" int lc_read(unsigned seq, wchar_t *data, int cap)
             pos += int(len) + 1;
         }
         data[pos] = 0;
+        // Explorer can render CF_HDROP on the first GetClipboardData. Sample the
+        // resulting generation while we still hold the clipboard open.
+        *seq = GetClipboardSequenceNumber();
         return 2;
     }
     if (IsClipboardFormatAvailable(CF_UNICODETEXT))
     {
         auto h = GetClipboardData(CF_UNICODETEXT);
         if (!h)
-            return 0;
+            return -1;
         auto p = static_cast<const wchar_t *>(GlobalLock(h));
         if (!p)
             return 0;
@@ -355,9 +359,29 @@ extern "C" int lc_read(unsigned seq, wchar_t *data, int cap)
             data[len] = 0;
         }
         GlobalUnlock(h);
+        *seq = GetClipboardSequenceNumber();
         return len >= size_t(cap) ? -3 : 1;
     }
     return 0;
+}
+// A paste target can add feedback formats to a file drop. Keep the staged
+// files while the original, marked drop still refers to our random directory.
+extern "C" bool lc_drop_live(unsigned *seq, const wchar_t *first)
+{
+    if (!OpenClipboard(nullptr))
+        return true; // Try again on the next cleanup tick.
+    CloseClip close;
+    if (!IsClipboardFormatAvailable(marker()) || !IsClipboardFormatAvailable(CF_HDROP))
+        return false;
+    auto files = static_cast<HDROP>(GetClipboardData(CF_HDROP));
+    const auto n = files ? DragQueryFileW(files, 0, nullptr, 0) : 0;
+    if (!n || n >= 32767 || n != wcslen(first))
+        return false;
+    std::vector<wchar_t> path(n + 1);
+    if (DragQueryFileW(files, 0, path.data(), n + 1) != n || wcscmp(path.data(), first))
+        return false;
+    *seq = GetClipboardSequenceNumber();
+    return true;
 }
 static bool put(UINT format, const void *p, size_t bytes)
 {
@@ -375,40 +399,84 @@ static bool put(UINT format, const void *p, size_t bytes)
     GlobalFree(h);
     return false;
 }
-extern "C" bool lc_write(unsigned expected, int kind, const wchar_t *p, unsigned len)
+// Shell consumers that request an IShellItemArray need CFSTR_SHELLIDLIST.
+// Build the CIDA only from this PC's verified staged files. An empty parent
+// means the desktop, so each item is an absolute Shell ID list.
+static std::vector<BYTE> shellSelection(const wchar_t *paths, unsigned len)
 {
+    Apartment com;
+    std::vector<BYTE> ids(sizeof(USHORT), 0);
+    std::vector<UINT> offsets{0};
+    for (unsigned pos = 0; pos < len && paths[pos];)
+    {
+        auto n = wcsnlen_s(paths + pos, len - pos);
+        if (n == len - pos || offsets.size() > 100)
+            return {};
+        auto pidl = ILCreateFromPathW(paths + pos);
+        if (!pidl)
+            return {}; // Keep CF_HDROP available for long paths.
+        offsets.push_back(UINT(ids.size()));
+        auto start = reinterpret_cast<const BYTE *>(pidl);
+        ids.insert(ids.end(), start, start + ILGetSize(pidl));
+        ILFree(pidl);
+        pos += unsigned(n) + 1;
+    }
+    if (offsets.size() == 1)
+        return {};
+    UINT count = UINT(offsets.size() - 1);
+    UINT header = UINT(sizeof(UINT) * (offsets.size() + 1));
+    for (auto &offset : offsets)
+        offset += header;
+    std::vector<BYTE> block(header);
+    memcpy(block.data(), &count, sizeof count);
+    memcpy(block.data() + sizeof count, offsets.data(), header - sizeof count);
+    block.insert(block.end(), ids.begin(), ids.end());
+    return block;
+}
+// -1 is transient contention. Never retry after EmptyClipboard or if the
+// destination clipboard has been replaced by the local user.
+extern "C" int lc_write(unsigned *seq, int kind, const wchar_t *p, unsigned len)
+{
+    auto selection = kind == 2 ? shellSelection(p, len) : std::vector<BYTE>{};
     HWND owner = CreateWindowExW(0, L"STATIC", nullptr, 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
     if (!owner)
         return false;
-    bool ok = false;
-    if (OpenClipboard(owner))
+    if (!OpenClipboard(owner))
     {
-        if (GetClipboardSequenceNumber() == expected && (kind != 0 || IsClipboardFormatAvailable(marker())) &&
-            EmptyClipboard())
+        DestroyWindow(owner);
+        return -1;
+    }
+    bool ok = false;
+    if (GetClipboardSequenceNumber() == *seq && (kind != 0 || IsClipboardFormatAvailable(marker())) &&
+        EmptyClipboard())
+    {
+        DWORD flag = 1;
+        if (kind == 0)
+            ok = true;
+        else if (put(marker(), &flag, sizeof flag))
         {
-            DWORD flag = 1;
-            if (kind == 0)
-                ok = true;
-            else if (put(marker(), &flag, sizeof flag))
+            DWORD off = 0;
+            put(RegisterClipboardFormatW(L"CanIncludeInClipboardHistory"), &off, sizeof off);
+            put(RegisterClipboardFormatW(L"CanUploadToCloudClipboard"), &off, sizeof off);
+            if (kind == 1)
+                ok = put(CF_UNICODETEXT, p, len * 2);
+            if (kind == 2)
             {
-                DWORD off = 0;
-                put(RegisterClipboardFormatW(L"CanIncludeInClipboardHistory"), &off, sizeof off);
-                put(RegisterClipboardFormatW(L"CanUploadToCloudClipboard"), &off, sizeof off);
-                if (kind == 1)
-                    ok = put(CF_UNICODETEXT, p, len * 2);
-                if (kind == 2)
-                {
-                    std::vector<BYTE> block(sizeof(DROPFILES) + len * 2);
-                    auto f = reinterpret_cast<DROPFILES *>(block.data());
-                    f->pFiles = sizeof(DROPFILES);
-                    f->fWide = TRUE;
-                    memcpy(block.data() + sizeof(DROPFILES), p, len * 2);
-                    ok = put(CF_HDROP, block.data(), block.size());
-                }
+                std::vector<BYTE> block(sizeof(DROPFILES) + len * 2);
+                auto f = reinterpret_cast<DROPFILES *>(block.data());
+                f->pFiles = sizeof(DROPFILES);
+                f->fWide = TRUE;
+                memcpy(block.data() + sizeof(DROPFILES), p, len * 2);
+                DWORD effect = DROPEFFECT_COPY;
+                if (!selection.empty())
+                    put(RegisterClipboardFormatW(CFSTR_SHELLIDLIST), selection.data(), selection.size());
+                ok = put(RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT), &effect, sizeof effect) &&
+                     put(CF_HDROP, block.data(), block.size());
             }
         }
-        CloseClipboard();
+        *seq = GetClipboardSequenceNumber();
     }
+    CloseClipboard();
     DestroyWindow(owner);
     return ok;
 }

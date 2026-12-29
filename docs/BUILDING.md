@@ -16,7 +16,7 @@ The 0.1.6 development environment used Rust 1.96.0, MSVC 14.51, Windows SDK 10.0
 Download one package and `SHA256SUMS.txt` from the [same release](https://github.com/princeagra21/local-connect/releases). In PowerShell, run this in your download folder with your package name.
 
 ~~~powershell
-$file = 'Local-Connect-Portable-0.1.6.zip'
+$file = 'Local-Connect-Portable-0.1.8.zip'
 $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
 if ("$hash  $file" -notin (Get-Content -LiteralPath SHA256SUMS.txt)) { throw 'Checksum mismatch' }
 "Verified $file"
@@ -42,7 +42,7 @@ Tauri downloads WiX, NSIS and the offline WebView2 installer during packaging. T
 
 When the tested commit is still the tip of `main`, a separate job can create a GitHub release and its `vX.Y.Z` tag. It verifies the downloaded artifact, uploads exactly the three packages and checksum file, then compares GitHub's four SHA-256 digests with the local files. Versions beginning with `0.` are marked as pre-releases. Published versions are never overwritten.
 
-To ship a new version, update the workspace version and lockfile, the desktop npm version and lockfile, the Tauri version, the portable window title, [quick start](../START-HERE.md) and [notices](../THIRD-PARTY-NOTICES.txt) together. Merge the tested change to `main`. The workflow creates the tag itself. An existing tag without a release stops publication for review.
+To ship a new version, update the workspace version and lockfile, the desktop npm version and lockfile, the Tauri version, the portable window title, [quick start](../START-HERE.md) and [notices](../THIRD-PARTY-NOTICES.txt) together. Add optional release notes in `docs/releases/<version>.md` for the top of the GitHub release page. Merge the tested change to `main`. The workflow creates the tag itself. An existing tag without a release stops publication for review.
 
 For a retry, use [Actions → Windows CI and release → Run workflow](https://github.com/princeagra21/local-connect/actions/workflows/windows.yml) on `main`. A manual run on a different branch only builds and verifies the packages. Live remote sessions, clean-machine installs and upgrades remain [separate manual checks](../tests/two-pc/README.md).
 
@@ -57,6 +57,8 @@ npm.cmd run portable --prefix apps/desktop
 ~~~
 
 Tauri builds the web assets and writes `target/release/local-connect.exe`. The staging script checks the product and version, writes `portable/Local-Connect-Portable.exe`, adds the guide, license, dependency notices and checksum, and verifies the ZIP entries against the staged files. Staging replaces the previous local ZIP of the same version. Quit a running copy from the staging folder first.
+
+For side-by-side testing, run `.\scripts\Stage-Portable.ps1 -SideBySide`. This stages the executable and companion files in `Local-Connect-Portable-<version>/` and leaves the `portable` folder unchanged. Both paths use the same portable profile. Open only one at a time.
 
 Use the entire portable folder on each PC. If you update it later, use the same directory so Windows can recognize existing rules for that path. Local development builds are unsigned. Run only builds from a source you trust.
 
@@ -85,6 +87,19 @@ try {
 ~~~
 
 The UI suite also accepts `CHROME_EXE` set to a compatible local browser executable. It exercises the compiled UI with a test-only IPC adapter in light, dark and high-contrast layouts.
+
+Run the [native window check](../tests/viewer/ViewerCheck.cpp) and [file copy check](../tests/clipboard/ClipboardCheck.cpp) in a Visual Studio x64 Developer PowerShell at the repository root. The window test checks badge movement, Stop, Cancel and viewer controls without sending input to other apps. The copy test uses in-memory clipboard storage with real Windows Shell objects and copies generated files into a temporary folder. It leaves the user's clipboard alone.
+
+~~~powershell
+New-Item -ItemType Directory -Force -Path .work
+cl.exe /nologo /std:c++17 /EHsc /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /Fo.work/ViewerCheck.obj /Fe.work/ViewerCheck.exe tests/viewer/ViewerCheck.cpp /link d2d1.lib dwrite.lib user32.lib gdi32.lib wtsapi32.lib
+.\.work\ViewerCheck.exe
+cl.exe /nologo /std:c++17 /EHsc /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN /D_WIN32_WINNT=0x0A00 /Fo.work/ClipboardCheck.obj /Fe.work/ClipboardCheck.exe tests/clipboard/ClipboardCheck.cpp /link user32.lib gdi32.lib wtsapi32.lib shell32.lib ole32.lib oleaut32.lib uuid.lib advapi32.lib crypt32.lib iphlpapi.lib ws2_32.lib
+.\.work\ClipboardCheck.exe
+cargo test --release --locked -p lc-core moving_desktop -- --ignored --nocapture
+~~~
+
+The motion test encodes a generated scene and decodes it over loopback QUIC. Set `LC_MOTION_SOFTWARE=1` to test the software encoder or `LC_MOTION_COPY=1` for concurrent test file transfers. The FPS figure counts decoded pictures and excludes physical display and LAN latency.
 
 For the optional two-profile pairing, restart and stream test, use an unlocked Windows test console.
 

@@ -53,6 +53,10 @@ jobs:
             7z t $file
             if ($LASTEXITCODE -ne 0) { throw "Failed to unpack $file" }
           }
+          $notes = "../../docs/releases/$version.md"
+          if (Test-Path -LiteralPath $notes -PathType Leaf) {
+            Copy-Item -LiteralPath $notes -Destination 'release-notes.md'
+          }
           "version=$version" >> $env:GITHUB_OUTPUT
       - name: Save verified Windows packages
         id: upload
@@ -123,7 +127,11 @@ jobs:
           sha256sum --check --strict SHA256SUMS.txt
           assets+=(SHA256SUMS.txt)
           repo="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          if [[ -f release-notes.md ]]; then
+            cat release-notes.md > "$RUNNER_TEMP/notes.md"
+            printf '\n\n' >> "$RUNNER_TEMP/notes.md"
+          fi
+          cat >> "$RUNNER_TEMP/notes.md" <<EOF
           **Windows x64** · Choose one package for each PC.
 
           | Download | Use it for |

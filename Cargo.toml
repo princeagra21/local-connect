@@ -2,7 +2,7 @@
 resolver = "2"
 members = ["apps/desktop/src-tauri","crates/*"]
 [workspace.package]
-version = "0.1.6"
+version = "0.1.8"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/princeagra21/local-connect"

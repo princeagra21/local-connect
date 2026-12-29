@@ -30,6 +30,7 @@ fn main() {
         "wtsapi32",
         "dwmapi",
         "d2d1",
+        "dwrite",
         "mfuuid",
         "wmcodecdspuuid",
         "strmiids",

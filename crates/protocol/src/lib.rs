@@ -109,7 +109,7 @@ impl Status {
     pub fn reason(self) -> &'static str {
         match self {
             Self::Busy=>"This computer is busy. End its other session or pairing first.",
-            Self::Locked=>"Unlock the other computer locally, then connect again.",
+            Self::Locked=>"The other PC is locked. Double-click its saved entry for Windows sign-in options.",
             Self::Paused=>"Resume incoming access on the other computer.",
             Self::Revoked=>"Access removed. Remove this shortcut and pair again.",
             Self::Changed=>"Identity changed or more than one match found. Verify My ID on the other computer.",

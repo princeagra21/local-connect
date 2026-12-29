@@ -12,6 +12,7 @@ pub struct Avc {
     pub width: u32,
     pub height: u32,
     pub hardware: bool,
+    pub fps: u32,
 }
 impl Avc {
     pub fn new(encoder: bool, hardware: bool, width: u32, height: u32) -> Option<Self> {
@@ -22,21 +23,21 @@ impl Avc {
         {
             return None;
         }
-        let c = unsafe {
-            lc_codec(
-                encoder,
-                hardware,
-                width as i32,
-                height as i32,
-                if hardware { 60 } else { 30 },
-            )
-        };
+        let create = |fps| unsafe { lc_codec(encoder, hardware, width as i32, height as i32, fps) };
+        let mut fps = if hardware || encoder { 60 } else { 30 };
+        let mut c = create(fps);
+        if c.is_null() && encoder && !hardware {
+            // Older Media Foundation transforms may only accept the 30 Hz profile.
+            fps = 30;
+            c = create(fps);
+        }
         (!c.is_null()).then_some(Self {
             inner: c,
             encoder,
             width,
             height,
             hardware,
+            fps: fps as u32,
         })
     }
     pub fn process(&mut self, data: &[u8]) -> Result<Vec<u8>> {

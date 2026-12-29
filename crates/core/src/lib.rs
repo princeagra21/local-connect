@@ -260,7 +260,7 @@ impl Hub {
                     } else {
                         status.reason().into()
                     },
-                    last_ip: if status == Status::Offline && !s.pending {
+                    last_ip: if matches!(status, Status::Offline | Status::Locked) && !s.pending {
                         s.addr
                             .parse::<std::net::SocketAddrV4>()
                             .ok()

@@ -51,7 +51,7 @@ import "./style.css";
 
 type Page =
   | { kind: "home" | "settings" | "id" | "add" | "tray" }
-  | { kind: "edit" | "delete" | "reconnect"; item: Device }
+  | { kind: "edit" | "delete" | "reconnect" | "locked"; item: Device }
   | { kind: "revoke"; item: Access };
 function Modal({
   title,
@@ -402,6 +402,10 @@ function App() {
       </div>
     );
   const pair = s.pair;
+  const locked =
+    page.kind === "locked"
+      ? s.devices.find((d) => d.grant === page.item.grant)
+      : undefined;
   const title = pair
     ? pair.incoming
       ? "Incoming request"
@@ -414,6 +418,8 @@ function App() {
         settings: "Settings",
         add: "Add Device",
         reconnect: "Reconnect",
+        locked:
+          locked?.status === "Online" ? "Ready to connect" : "Windows sign-in",
         edit: "Edit device",
         delete: "Remove device",
         revoke: "Revoke access",
@@ -424,6 +430,10 @@ function App() {
   const blocked = !!s.active?.host;
   const connect = (d: Device) => {
     select(d.grant);
+    if (!s.active && d.status === "Locked") {
+      open({ kind: "locked", item: d });
+      return;
+    }
     if (!s.active && d.nearby_ip) {
       void act({ type: "open", grant: d.grant, address: d.nearby_ip });
       return;
@@ -503,6 +513,14 @@ function App() {
                 : s.active.phase}
             </small>
           </div>
+          {!blocked && s.active.phase === "Connected" && (
+            <button
+              aria-label="Show remote desktop"
+              onClick={() => act({ type: "open", grant: s.active!.grant })}
+            >
+              Show
+            </button>
+          )}
           <button
             className="danger"
             onClick={() => act({ type: "disconnect" })}
@@ -875,6 +893,73 @@ function App() {
                 close();
               }}
             />
+          ) : page.kind === "locked" ? (
+            <>
+              {locked?.status === "Online" ? (
+                <p>
+                  <b>{locked.name}</b> is unlocked. You can now use Local
+                  Connect.
+                </p>
+              ) : locked?.status === "Locked" ? (
+                <>
+                  <p>
+                    <b>{locked.name}</b> is locked. Unlock it there, or sign in
+                    with Windows Remote Desktop in a separate window.
+                  </p>
+                  <p className="minor">
+                    Remote Desktop must already be enabled on the other PC.
+                    Windows Home cannot host it. Check the PC and its
+                    certificate before signing in. Local Connect never receives
+                    your password.
+                  </p>
+                  {locked.last_ip && (
+                    <p>
+                      <b>{locked.name}</b> · {locked.last_ip}
+                    </p>
+                  )}
+                </>
+              ) : (
+                <p>
+                  Device status changed. Check the saved computer and try again.
+                </p>
+              )}
+              <div className="actions">
+                <button data-initial onClick={close}>
+                  Cancel
+                </button>
+                {locked?.status === "Online" ? (
+                  <button
+                    className="primary"
+                    onClick={() => {
+                      close();
+                      connect(locked);
+                    }}
+                  >
+                    Connect
+                  </button>
+                ) : locked?.status === "Locked" && locked.last_ip ? (
+                  <button
+                    className="primary"
+                    disabled={submitting}
+                    onClick={async () => {
+                      if (submitting || !locked.last_ip) return;
+                      submit(true);
+                      if (
+                        await act({
+                          type: "windows_sign_in",
+                          grant: locked.grant,
+                          address: locked.last_ip,
+                        })
+                      )
+                        close();
+                      submit(false);
+                    }}
+                  >
+                    Open Remote Desktop
+                  </button>
+                ) : null}
+              </div>
+            </>
           ) : page.kind === "reconnect" ? (
             <form
               onSubmit={async (e) => {

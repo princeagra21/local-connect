@@ -63,6 +63,10 @@ enum Intent {
         grant: String,
         address: Option<std::net::Ipv4Addr>,
     },
+    WindowsSignIn {
+        grant: String,
+        address: std::net::Ipv4Addr,
+    },
     Disconnect,
     Pause {
         value: bool,
@@ -156,7 +160,11 @@ fn change(app: &AppHandle, hub: &Hub, op: Intent) -> anyhow::Result<Value> {
             }
             Value::Null
         }
-        Begin { .. } | Open { .. } | FindPcs { .. } | FirewallHint { .. } => unreachable!(),
+        Begin { .. }
+        | Open { .. }
+        | WindowsSignIn { .. }
+        | FindPcs { .. }
+        | FirewallHint { .. } => unreachable!(),
     };
     Ok(v)
 }
@@ -190,6 +198,11 @@ async fn intent(
             .map(|v| json!(v)),
         Intent::Begin { id, address } => hub.begin(&id, address.as_deref()).map(|d| json!(d)),
         Intent::Open { grant, address } => hub.open(&grant, address).map(|_| Value::Null),
+        Intent::WindowsSignIn { grant, address } => hub
+            .locked_target(&grant, address)
+            .await
+            .and_then(win::windows_sign_in)
+            .map(|_| Value::Null),
         other => change(window.app_handle(), hub, other),
     };
     result.map_err(|e| e.to_string())

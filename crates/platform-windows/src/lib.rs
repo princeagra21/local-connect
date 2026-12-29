@@ -33,15 +33,20 @@ extern "C" {
     fn lc_session() -> i32;
     fn lc_startup(op: i32) -> bool;
     fn lc_sequence() -> u32;
-    fn lc_read(seq: u32, data: *mut u16, cap: i32) -> i32;
-    fn lc_write(expected: u32, kind: i32, data: *const u16, len: u32) -> bool;
+    fn lc_read(seq: *mut u32, data: *mut u16, cap: i32) -> i32;
+    fn lc_drop_live(seq: *mut u32, first: *const u16) -> bool;
+    fn lc_write(seq: *mut u32, kind: i32, data: *const u16, len: u32) -> i32;
     fn lc_source(w: i32, h: i32, width: *mut i32, height: *mut i32) -> Handle;
-    fn lc_frame(src: Handle, bits: *mut *const u8) -> i32;
+    fn lc_frame(src: Handle, bits: *mut *const u8, pointer: *mut u8) -> i32;
     fn lc_source_drop(src: Handle);
     fn lc_window(host: bool, name: *const u16) -> Handle;
     fn lc_present(s: Handle, data: *const u8, w: i32, h: i32, rev: u64) -> bool;
     fn lc_note(s: Handle, data: *const u16);
     fn lc_pump(s: Handle, e: *mut Event, focus: bool) -> i32;
+    fn lc_minimized(s: Handle) -> bool;
+    fn lc_badge_drag(s: Handle, e: *const Event, can_start: bool) -> bool;
+    fn lc_pointer(s: Handle, pointer: u8);
+    fn lc_wait();
     fn lc_close(s: Handle);
     fn lc_inject(e: *const Event, cleanup: bool) -> bool;
 }
@@ -265,14 +270,15 @@ pub enum Copied {
     Ignore,
     Retry,
 }
-pub fn read(seq: u32) -> Result<Copied> {
+pub fn read(mut seq: u32) -> Result<(u32, Copied)> {
     let mut buf = vec![0u16; MAX_TEXT + 1];
-    let kind = unsafe { lc_read(seq, buf.as_mut_ptr(), buf.len() as i32) };
+    let kind = unsafe { lc_read(&mut seq, buf.as_mut_ptr(), buf.len() as i32) };
     let mut fields = buf.split(|v| *v == 0).take_while(|p| !p.is_empty());
-    Ok(match kind {
+    let copy = match kind {
         -1 => Copied::Retry,
         -2 => bail!("Copy 1–100 regular files with shorter paths."),
         -3 => bail!("Text is over the 1 MiB limit."),
+        -4 => bail!("Source blocked file sharing. Copy in Explorer."),
         1 => {
             let t = String::from_utf16(fields.next().unwrap_or_default())?;
             ensure!(t.len() <= MAX_TEXT, "Text is over the 1 MiB limit.");
@@ -284,31 +290,51 @@ pub fn read(seq: u32) -> Result<Copied> {
                 .collect::<std::result::Result<_, _>>()?,
         ),
         _ => Copied::Ignore,
-    })
+    };
+    Ok((seq, copy))
 }
-pub fn publish(seq: u32, data: &Copied) -> Result<u32> {
+fn shell_path(p: &std::path::Path) -> Result<Vec<u16>> {
+    use std::path::{Component, Prefix};
+    let path = p.to_str().ok_or_else(|| anyhow::anyhow!("Invalid path"))?;
+    ensure!(
+        !path.contains('\0') && p.is_absolute(),
+        "Invalid file path."
+    );
+    // The Shell uses ordinary drive paths in file drops.
+    match p.components().next() {
+        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_)) => {
+            Ok(wide(&path[4..]))
+        }
+        _ => Ok(wide(path)),
+    }
+}
+pub fn drop_live(seq: &mut u32, first: &std::path::Path) -> bool {
+    shell_path(first).is_ok_and(|p| unsafe { lc_drop_live(seq, p.as_ptr()) })
+}
+/// None means another application has the clipboard open. A changed
+/// generation is an error, so callers can only retry the original copy.
+pub fn publish(mut seq: u32, data: &Copied) -> Result<Option<u32>> {
     let (kind, buf) = match data {
         Copied::Text(t) => {
             ensure!(t.len() <= MAX_TEXT && !t.contains('\0'));
             (1, wide(t))
         }
         Copied::Paths(paths) => {
+            ensure!(!paths.is_empty() && paths.len() <= 100);
             let mut buf = vec![];
             for p in paths {
-                buf.extend(wide(
-                    p.to_str().ok_or_else(|| anyhow::anyhow!("Invalid path"))?,
-                ));
+                buf.extend(shell_path(p)?);
             }
             buf.push(0);
             (2, buf)
         }
         _ => (0, vec![]),
     };
-    ensure!(
-        unsafe { lc_write(seq, kind, buf.as_ptr(), buf.len() as u32) },
-        "Clipboard changed or busy. Copy again."
-    );
-    Ok(sequence())
+    match unsafe { lc_write(&mut seq, kind, buf.as_ptr(), buf.len() as u32) } {
+        1 => Ok(Some(seq)),
+        -1 => Ok(None),
+        _ => bail!("Clipboard changed. Copy again."),
+    }
 }
 pub struct Capture {
     handle: Handle,
@@ -333,8 +359,12 @@ impl Capture {
         })
     }
     pub fn frame(&mut self) -> Result<CaptureState<'_>> {
+        self.frame_with_pointer(None)
+    }
+    pub fn frame_with_pointer(&mut self, pointer: Option<&mut u8>) -> Result<CaptureState<'_>> {
         let mut p = ptr::null();
-        match unsafe { lc_frame(self.handle, &mut p) } {
+        let shape = pointer.map_or(ptr::null_mut(), |s| s as *mut u8);
+        match unsafe { lc_frame(self.handle, &mut p, shape) } {
             -2 => Ok(CaptureState::Changed),
             status @ (0 | 1) => {
                 // Source owns a persistent, initialized DIB for both cases.
@@ -378,6 +408,18 @@ impl Surface {
     pub fn note(&self, text: &str) {
         unsafe { lc_note(self.0, wide(text).as_ptr()) }
     }
+    pub fn minimized(&self) -> bool {
+        unsafe { lc_minimized(self.0) }
+    }
+    pub fn end_badge_drag(&self) {
+        unsafe { lc_badge_drag(self.0, ptr::null(), false) };
+    }
+    pub fn pointer(&self, shape: u8) {
+        unsafe { lc_pointer(self.0, shape) }
+    }
+    pub fn wait(&self) {
+        unsafe { lc_wait() }
+    }
     pub fn pump(&self, focus: bool) -> Result<Option<Event>> {
         let mut event = Event {
             kind: 0,
@@ -408,10 +450,14 @@ impl Held {
             unsafe { lc_inject(&e, true) };
         }
     }
-    pub fn send(&mut self, e: Event) -> Result<bool> {
+    pub fn send(&mut self, window: &Surface, e: Event) -> Result<bool> {
         e.validate()?;
         if e.kind == 5 {
+            window.end_badge_drag();
             self.release();
+            return Ok(true);
+        }
+        if e.kind <= 3 && unsafe { lc_badge_drag(window.0, &e, self.0.is_empty()) } {
             return Ok(true);
         }
         let held = self
@@ -458,12 +504,51 @@ mod tests {
         assert_eq!(std::mem::size_of::<Event>(), 32);
     }
     #[test]
+    fn remote_desktop_uses_native_prompt_only() {
+        let cmd = desktop_client(Ipv4Addr::new(192, 168, 1, 52)).unwrap();
+        let path = std::path::Path::new(cmd.get_program());
+        assert!(path.is_absolute() && path.ends_with("mstsc.exe"));
+        assert_eq!(
+            cmd.get_args().collect::<Vec<_>>(),
+            ["/v:192.168.1.52", "/prompt", "/public"]
+        );
+        for ip in [
+            Ipv4Addr::LOCALHOST,
+            Ipv4Addr::UNSPECIFIED,
+            Ipv4Addr::new(203, 0, 113, 15),
+        ] {
+            assert!(desktop_client(ip).is_err());
+        }
+    }
+    #[test]
     fn private_filter() {
         for a in networks() {
             assert!(a.ip.is_private() && a.prefix >= 8);
             assert!(!a.automatic || a.profile == "Local");
         }
     }
+}
+
+fn desktop_client(ip: Ipv4Addr) -> Result<std::process::Command> {
+    use std::os::windows::ffi::OsStringExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
+    }
+    ensure!(ip.is_private(), "A private LAN address is required.");
+    let mut buf = [0u16; 32768];
+    let n = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    ensure!(n > 0 && n < buf.len(), "Windows system folder unavailable.");
+    let dir = PathBuf::from(std::ffi::OsString::from_wide(&buf[..n]));
+    let mut client = std::process::Command::new(dir.join("mstsc.exe"));
+    client.arg(format!("/v:{ip}")).args(["/prompt", "/public"]);
+    Ok(client)
+}
+pub fn windows_sign_in(ip: Ipv4Addr) -> Result<()> {
+    desktop_client(ip)?.spawn().map_err(|_| {
+        anyhow::anyhow!("Windows Remote Desktop is unavailable. Unlock the other PC locally.")
+    })?;
+    Ok(())
 }
 
 pub fn alert(s: &str) {

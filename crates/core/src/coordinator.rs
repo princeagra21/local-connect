@@ -539,6 +539,59 @@ impl Hub {
         .await
         .map_err(|_| anyhow!(Status::Denied.reason()))?
     }
+    // A locked Windows desktop cannot be shared by this user-mode process.
+    // Confirm the displayed LAN address using a fresh authenticated probe.
+    // The separate Windows client still has to authenticate the RDP endpoint.
+    pub async fn locked_target(
+        &self,
+        grant: &str,
+        displayed: std::net::Ipv4Addr,
+    ) -> Result<std::net::Ipv4Addr> {
+        let id = parse(grant)?;
+        let check = || -> Result<Saved> {
+            let live = self.live.lock().unwrap();
+            ensure!(
+                live.active.is_none() && live.pair.is_none(),
+                Status::Busy.reason()
+            );
+            ensure!(
+                live.statuses
+                    .get(&id)
+                    .is_some_and(|v| v.0 == Status::Locked),
+                "Status changed. Open this computer again."
+            );
+            let saved = self.saved(id)?;
+            ensure!(
+                displayed.is_private()
+                    && saved
+                        .addr
+                        .parse::<std::net::SocketAddrV4>()
+                        .is_ok_and(|a| *a.ip() == displayed),
+                "Address changed. Check the computer again."
+            );
+            Ok(saved)
+        };
+        let saved = check()?;
+        let net = self.grant_net(id)?;
+        let (answer, target) = timeout(4 * SECOND, async {
+            let (mut link, target) = net
+                .saved(&self.me, &saved, Action::Probe(id), false)
+                .await?;
+            Ok::<_, anyhow::Error>((link.answer().await?, target))
+        })
+        .await
+        .map_err(|_| anyhow!(Status::Offline.reason()))??;
+        ensure!(
+            matches!(answer, Answer::State(Status::Locked))
+                && target.addr.ip() == displayed
+                && target.key == saved.key
+                && Arc::ptr_eq(&self.grant_net(id)?, &net)
+                && check()?.key == saved.key
+                && win::unlocked(),
+            "The computer or its status changed. Check Devices again."
+        );
+        Ok(displayed)
+    }
     pub fn open(self: &Arc<Self>, grant: &str, address: Option<std::net::Ipv4Addr>) -> Result<()> {
         let g = parse(grant)?;
         let active = {
@@ -746,6 +799,60 @@ impl Hub {
 mod tests {
     use super::*;
     use std::net::Ipv4Addr;
+
+    #[tokio::test]
+    async fn locked_sign_in_requires_current_saved_grant_and_address() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let hub = Hub::load(dir.path().into(), Box::new(|_, _| {}))?;
+        let peer = Identity::new("Guest PC", Identity::generate()?)?;
+        let grant = nonce();
+        let id = token(grant);
+        let ip = Ipv4Addr::new(192, 168, 22, 30);
+        let addr = format!("{ip}:47181");
+        let set = |status| {
+            let mut live = hub.live.lock().unwrap();
+            live.lan = true;
+            live.statuses.insert(grant, (status, 0));
+        };
+        set(Status::Locked);
+        assert!(hub.locked_target(&id, ip).await.is_err());
+        hub.db.lock().unwrap().stage(&Saved {
+            grant,
+            name: peer.name,
+            key: peer.key,
+            cert: peer.cert,
+            addr: addr.clone(),
+            pending: true,
+        })?;
+        assert!(hub.locked_target(&id, ip).await.is_err());
+        hub.db.lock().unwrap().verified(grant, &addr)?;
+        assert_eq!(hub.snapshot()?.devices[0].last_ip, Some(ip));
+        assert!(hub
+            .locked_target(&id, Ipv4Addr::new(192, 168, 22, 31))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("Address changed"));
+        for status in [
+            Status::Revoked,
+            Status::Busy,
+            Status::Paused,
+            Status::Online,
+        ] {
+            set(status);
+            assert!(hub
+                .locked_target(&id, ip)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("Status changed"));
+        }
+        set(Status::Locked);
+        // Even a verified saved entry needs a fresh network probe.
+        assert!(hub.locked_target(&id, ip).await.is_err());
+        assert!(hub.snapshot()?.active.is_none());
+        Ok(())
+    }
 
     // Both pairing state machines, disposable Windows user data, localhost only.
     // No LAN discovery, native desktop access, OS input or clipboard in this test.

@@ -1,4 +1,4 @@
-Local Connect 0.1.6 — runtime package notices
+Local Connect 0.1.8 — runtime package notices
 Dependency list and license files found in installed packages. Check original packages for additional notices and terms. No third-party codec binary is bundled. Windows Media Foundation is loaded from the host OS. The offline installer separately includes Microsoft's WebView2 runtime.
 
 

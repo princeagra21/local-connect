@@ -11,6 +11,8 @@ Local Connect is a Windows remote desktop preview for computers you own or have 
 
 ## What travels over the network
 
+A saved locked PC offers a separate Windows Remote Desktop sign-in. Local Connect checks the saved grant, the displayed address and a new authenticated Locked reply before starting the Windows client. Windows handles the RDP certificate and login independently. Verify the RDP destination before entering credentials. The app never enables RDP, receives credentials or controls the Windows secure desktop. Revoking a Local Connect grant does not change Windows account permissions.
+
 On enabled interfaces the app can advertise the PC name, public ID, certificate and local endpoint. While the Devices window is open, automatic discovery can query local peers even when incoming access is off. On trusted, directly connected Ethernet and Wi-Fi subnets with 254 or fewer usable addresses, it can send local echo requests to refresh the Windows neighbor table. Turn this feature off in **Settings → Find nearby PCs automatically**.
 
 After pairing, desktop video, input and clipboard transfers use a QUIC session protected by TLS. Both computers can share newly copied text and files while connected. Do not copy passwords or sensitive files during a session. Files can be staged on the receiver before you paste them. See [implementation notes](DESIGN.md) for storage, trust and cleanup behavior.

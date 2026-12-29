@@ -7,6 +7,9 @@
 #include <deque>
 #include <algorithm>
 #include <cmath>
+#include "viewer_controls.h"
+#include "host_badge.h"
+#include "pointer.h"
 using Microsoft::WRL::ComPtr;
 extern "C" bool lc_unlocked();
 
@@ -15,18 +18,26 @@ struct Event
     int kind, x, y, data, flags;
     unsigned long long revision;
 };
+static POINT screenPoint(const Event &e)
+{
+    return {MulDiv(e.x, GetSystemMetrics(SM_CXSCREEN) - 1, 65535),
+            MulDiv(e.y, GetSystemMetrics(SM_CYSCREEN) - 1, 65535)};
+}
 struct Surface;
 static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
 static const wchar_t className[] = L"LocalConnect.Surface.1";
 struct Surface
 {
     HWND hwnd = nullptr;
-    bool host = false, closed = false, full = false, bar = true, escapeChord = false, drag = false;
+    bool host = false, closed = false, full = false, drag = false, tracking = false, localClick = false;
+    WPARAM escapeChord = 0;
+    BYTE pointer = 0;
+    ViewerControls controls;
+    HostBadge badge;
     int w = 0, h = 0;
     float scale = 1;
     UINT64 rev = 0;
-    ULONGLONG until = 0;
-    RECT img{}, stop{}, toggle{}, normal{}, cancel{};
+    RECT img{}, normal{};
     std::wstring title, info;
     HFONT font = nullptr;
     std::deque<Event> queue;
@@ -38,21 +49,14 @@ struct Surface
     {
         return int(std::round(n * scale));
     }
-    int headerHeight()
-    {
-        return px(host ? 54 : 48);
-    }
-    int panelHeight()
-    {
-        // The transfer row belongs below the header on both surfaces.
-        return headerHeight() + (info.empty() ? 0 : px(36));
-    }
     void dpi()
     {
         scale = float(GetDpiForWindow(hwnd)) / 96.0f;
+        if (!host)
+            return;
         if (font)
             DeleteObject(font);
-        font = CreateFontW(-px(14), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+        font = CreateFontW(-px(13), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                            CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
     }
     Surface(bool incoming, const wchar_t *name) : host(incoming), title(name)
@@ -68,7 +72,8 @@ struct Surface
         RegisterClassW(&wc);
         int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
         scale = float(GetDpiForSystem()) / 96.f;
-        int width = std::min(sw, px(host ? 550 : 1100)), height = std::min(sh, px(host ? 54 : 740));
+        int width = std::min(sw, px(host ? HostBadge::width : 1100));
+        int height = std::min(sh, px(host ? HostBadge::height : 740));
         normal = {(sw - width) / 2, (sh - height) / 2, (sw + width) / 2, (sh + height) / 2};
         hwnd = CreateWindowExW(host ? WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW : WS_EX_APPWINDOW, className,
                                (title + L" — Local Connect").c_str(), host ? WS_POPUP : WS_OVERLAPPEDWINDOW,
@@ -84,9 +89,9 @@ struct Surface
         }
         if (host)
         {
-            title += L" is controlling this computer";
+            title += L" has control";
+            positionHost(true);
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
             UpdateWindow(hwnd);
             if (!IsWindowVisible(hwnd))
                 closed = true;
@@ -107,13 +112,110 @@ struct Surface
         if (font)
             DeleteObject(font);
     }
+    void positionHost(bool first = false, const POINT *cursor = nullptr)
+    {
+        MONITORINFO monitor{sizeof(monitor)};
+        if (!GetMonitorInfoW(MonitorFromPoint(cursor ? *cursor : badge.anchor, MONITOR_DEFAULTTONEAREST), &monitor))
+            return;
+        if (cursor)
+            badge.anchor = {cursor->x - badge.grab.x, cursor->y - badge.grab.y};
+        auto old = badge;
+        badge.place(monitor.rcWork, scale, first, !info.empty() || badge.detail, !info.empty() && info[0] == L'%');
+        const bool shape = first || !EqualRect(&old.chip, &badge.chip) || !EqualRect(&old.note, &badge.note);
+        if (shape || !EqualRect(&old.bounds, &badge.bounds))
+        {
+            auto r = badge.bounds;
+            SetWindowPos(hwnd, HWND_TOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
+            if (shape)
+                badge.shape(hwnd);
+        }
+        if (shape || !EqualRect(&old.cancel, &badge.cancel))
+            InvalidateRect(hwnd, nullptr, FALSE);
+    }
+    void localDrag()
+    {
+        POINT p{};
+        if (GetCapture() != hwnd || !(GetAsyncKeyState(VK_LBUTTON) & 0x8000))
+        {
+            badge.local = false;
+            if (GetCapture() == hwnd)
+                ReleaseCapture();
+        }
+        else if (GetCursorPos(&p))
+            positionHost(false, &p);
+    }
+    void hostMouse(UINT m, POINT p)
+    {
+        auto hit = badge.hit(p);
+        if (m == WM_LBUTTONDOWN)
+        {
+            if (hit == HostBadge::Stop)
+                closed = true;
+            else if (hit == HostBadge::Cancel)
+                push({6});
+            else if (hit == HostBadge::Grip)
+            {
+                badge.begin(p, false);
+                SetCapture(hwnd);
+                positionHost();
+            }
+        }
+        if (m == WM_LBUTTONUP && badge.local)
+        {
+            if (ClientToScreen(hwnd, &p))
+                positionHost(false, &p);
+            badge.local = false;
+            if (GetCapture() == hwnd)
+                ReleaseCapture();
+        }
+        if (m == WM_MOUSEMOVE && !tracking && !badge.local && !badge.remote)
+        {
+            TRACKMOUSEEVENT event{sizeof(event), TME_LEAVE | TME_HOVER, hwnd, 650};
+            tracking = TrackMouseEvent(&event) != FALSE;
+        }
+    }
+    // Only reposition the visible badge. No synthetic clicks into Local
+    // Connect, including Stop, Cancel and access prompts, are permitted.
+    bool remoteDrag(const Event &e, bool canStart)
+    {
+        if (!host || closed)
+            return false;
+        if (badge.local)
+            return canStart || e.kind == 1; // Local drag takes priority. Still release existing buttons.
+        bool left = e.kind == 2 && e.data == 1;
+        if (badge.remote)
+        {
+            if (!lc_unlocked())
+            {
+                badge.remote = false;
+                return false;
+            }
+            if (left && e.flags == 1)
+                badge.remote = false;
+            if (e.kind == 1 || left)
+            {
+                auto p = screenPoint(e);
+                positionHost(false, &p);
+                return true;
+            }
+            return e.kind == 2 || e.kind == 3;
+        }
+        if (!canStart || !left || e.flags != 0)
+            return false;
+        auto p = screenPoint(e);
+        if (WindowFromPoint(p) != hwnd || !ScreenToClient(hwnd, &p) || badge.hit(p) != HostBadge::Grip || !lc_unlocked())
+            return false;
+        badge.begin(p, true);
+        positionHost();
+        return true;
+    }
     void fullscreen()
     {
         full = !full;
         if (full)
         {
             GetWindowRect(hwnd, &normal);
-            SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
+            SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE | WS_MINIMIZEBOX);
             SetWindowPos(hwnd, HWND_TOP, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN),
                          SWP_FRAMECHANGED | SWP_SHOWWINDOW);
         }
@@ -123,28 +225,41 @@ struct Surface
             SetWindowPos(hwnd, HWND_NOTOPMOST, normal.left, normal.top, normal.right - normal.left,
                          normal.bottom - normal.top, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
         }
-        showBar();
-    }
-    void showBar()
-    {
-        until = GetTickCount64() + 5000;
-        bar = true;
+        controls.dismiss();
+        layout();
         InvalidateRect(hwnd, nullptr, FALSE);
     }
-    bool pointerOnBar()
+    void minimize()
+    {
+        controls.dismiss();
+        release();
+        ShowWindow(hwnd, SW_MINIMIZE);
+    }
+    void setPointer(POINT p)
+    {
+        const bool remote = drag || (PtInRect(&img, p) && controls.hit(p) == ViewerControls::None);
+        HCURSOR cursor = systemPointer(remote ? pointer : 1);
+        if (GetCursor() != cursor)
+            SetCursor(cursor);
+    }
+    void refreshPointer()
     {
         POINT p{};
-        RECT area{};
-        if (GetForegroundWindow() != hwnd || !GetCursorPos(&p) || !ScreenToClient(hwnd, &p) ||
-            !GetClientRect(hwnd, &area))
-            return false;
-        area.bottom = px(48);
-        return PtInRect(&area, p);
+        if (!host && GetForegroundWindow() == hwnd && GetCursorPos(&p) &&
+            WindowFromPoint(p) == hwnd && ScreenToClient(hwnd, &p))
+        {
+            RECT r{};
+            GetClientRect(hwnd, &r);
+            if (PtInRect(&r, p))
+                setPointer(p);
+        }
     }
     void layout()
     {
         RECT r{};
         GetClientRect(hwnd, &r);
+        if (!host)
+            controls.layout(r.right, r.bottom, scale, info);
         if (!w || !h || !r.right || !r.bottom)
         {
             img = {};
@@ -166,6 +281,7 @@ struct Surface
             w = width;
             h = height;
             bitmap.Reset();
+            layout();
         }
         rev = revision;
         if (!target)
@@ -181,6 +297,8 @@ struct Surface
                     &target)))
                 return false;
         }
+        if (!controls.prepare(target.Get()))
+            return false;
         if (!bitmap)
         {
             auto props = D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE));
@@ -194,6 +312,7 @@ struct Surface
             fullscreen();
             SetForegroundWindow(hwnd);
         }
+        // WM_PAINT is coalesced by Windows, including menu changes in this frame.
         InvalidateRect(hwnd, nullptr, FALSE);
         UpdateWindow(hwnd);
         return true;
@@ -204,64 +323,39 @@ struct Surface
         HDC dc = BeginPaint(hwnd, &ps);
         RECT r;
         GetClientRect(hwnd, &r);
-        layout();
-        if (!host && target && bitmap)
+        if (!host && target && bitmap && !IsIconic(hwnd))
         {
             target->BeginDraw();
             target->Clear(D2D1::ColorF(0x090d15));
             target->DrawBitmap(bitmap.Get(),
                                D2D1::RectF(float(img.left), float(img.top), float(img.right), float(img.bottom)));
+            if (controls.prepare(target.Get()))
+                controls.paint(target.Get(), title, info, full);
             if (FAILED(target->EndDraw()))
             {
+                controls.brush.Reset();
                 bitmap.Reset();
                 target.Reset();
             }
         }
-        if (host || bar || !info.empty())
+        if (host)
         {
-            auto fill = [&](RECT rect, COLORREF color) {
-                HBRUSH b = CreateSolidBrush(color);
-                FillRect(dc, &rect, b);
-                DeleteObject(b);
-            };
-            auto old = SelectObject(dc, font);
-            SetTextColor(dc, RGB(255, 255, 255));
-            SetBkMode(dc, TRANSPARENT);
-            auto text = [&](RECT rect, const wchar_t *value, UINT align) {
-                DrawTextW(dc, value, -1, &rect, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX | align);
-            };
-            int height = headerHeight();
-            RECT header = {0, 0, r.right, height};
-            fill(header, RGB(22, 36, 58));
-            bool compact = r.right < px(750);
-            stop = {r.right - px(host ? 82 : (compact ? 108 : 236)), px(7), r.right - px(8), height - px(7)};
-            fill(stop, RGB(185, 35, 60));
-            text(stop, host ? L"Stop" : (compact ? L"Disconnect" : L"Disconnect   Ctrl+Alt+Shift+Q"), DT_CENTER);
-            int boundary = stop.left;
-            if (!host)
+            const auto &line = info.empty() ? title : info;
+            HDC buffer = CreateCompatibleDC(dc);
+            auto image = CreateCompatibleBitmap(dc, r.right, r.bottom);
+            if (buffer && image)
             {
-                toggle = {stop.left - px(compact ? 110 : 248), px(7), stop.left - px(8), height - px(7)};
-                fill(toggle, RGB(45, 65, 99));
-                text(toggle,
-                     compact ? L"Window" : (full ? L"Window   Ctrl+Alt+Shift+F" : L"Full screen   Ctrl+Alt+Shift+F"),
-                     DT_CENTER);
-                boundary = toggle.left;
+                auto previous = SelectObject(buffer, image);
+                badge.paint(buffer, font, line);
+                BitBlt(dc, 0, 0, r.right, r.bottom, buffer, 0, 0, SRCCOPY);
+                SelectObject(buffer, previous);
             }
-            RECT left = {px(14), 0, boundary - px(6), height};
-            text(left, title.c_str(), DT_LEFT);
-            if (!info.empty())
-            {
-                RECT line = {0, height, r.right, panelHeight()};
-                fill(line, RGB(36, 70, 112));
-                cancel = {r.right - px(90), height, r.right, line.bottom};
-                if (info[0] == L'%')
-                {
-                    text(cancel, L"Cancel", DT_CENTER);
-                    line.right = cancel.left;
-                }
-                text(line, info.c_str() + (info[0] == L'%'), DT_CENTER);
-            }
-            SelectObject(dc, old);
+            else
+                badge.paint(dc, font, line);
+            if (image)
+                DeleteObject(image);
+            if (buffer)
+                DeleteDC(buffer);
         }
         EndPaint(hwnd, &ps);
     }
@@ -277,9 +371,89 @@ struct Surface
     void release()
     {
         queue.clear();
-        drag = false;
-        ReleaseCapture();
+        drag = localClick = false;
+        if (GetCapture() == hwnd)
+            ReleaseCapture();
         push({5, 0, 0, 0, 0, rev});
+    }
+    LRESULT viewerMouse(UINT m, WPARAM key, POINT p, bool wheel)
+    {
+        // Finish remote drags even when they cross the local tab.
+        if (!drag)
+        {
+            auto hit = controls.hit(p);
+            if (m == WM_MOUSEMOVE)
+            {
+                if (hit != ViewerControls::None && !tracking)
+                {
+                    TRACKMOUSEEVENT t{sizeof(t), TME_LEAVE, hwnd, 0};
+                    tracking = TrackMouseEvent(&t) != FALSE;
+                }
+                if (controls.move(hit, GetTickCount64()))
+                    InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            if (m == WM_LBUTTONUP && localClick)
+            {
+                localClick = false;
+                return 0;
+            }
+            if (m == WM_LBUTTONDOWN)
+            {
+                localClick = hit != ViewerControls::None;
+                switch (hit)
+                {
+                case ViewerControls::Arrow:
+                    controls.toggle();
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    break;
+                case ViewerControls::Minimize:
+                    minimize();
+                    break;
+                case ViewerControls::Window:
+                    release();
+                    fullscreen();
+                    break;
+                case ViewerControls::Disconnect:
+                    closed = true;
+                    break;
+                case ViewerControls::Cancel:
+                    push({6});
+                    break;
+                default:
+                    if (hit == ViewerControls::None && controls.open && controls.dismiss())
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                }
+            }
+            if (hit != ViewerControls::None || !PtInRect(&img, p))
+                return 0;
+        }
+        int x = MulDiv(std::clamp(p.x - img.left, 0L, std::max(0L, img.right - img.left - 1)), 65535,
+                       std::max(1L, img.right - img.left - 1));
+        int y = MulDiv(std::clamp(p.y - img.top, 0L, std::max(0L, img.bottom - img.top - 1)), 65535,
+                       std::max(1L, img.bottom - img.top - 1));
+        if (wheel)
+            push({3, x, y, GET_WHEEL_DELTA_WPARAM(key), int(m == WM_MOUSEHWHEEL), rev});
+        else if (m == WM_MOUSEMOVE)
+            push({1, x, y, 0, 0, rev});
+        else
+        {
+            bool up = m == WM_LBUTTONUP || m == WM_RBUTTONUP || m == WM_MBUTTONUP;
+            int button = (m == WM_LBUTTONUP || m == WM_LBUTTONDOWN)
+                             ? 1
+                             : ((m == WM_RBUTTONUP || m == WM_RBUTTONDOWN) ? 2 : 3);
+            if (up)
+            {
+                ReleaseCapture();
+                drag = false;
+            }
+            else
+            {
+                SetCapture(hwnd);
+                drag = true;
+            }
+            push({2, x, y, button, int(up), rev});
+        }
+        return 0;
     }
     LRESULT message(UINT m, WPARAM key, LPARAM arg)
     {
@@ -303,9 +477,22 @@ struct Surface
         case WM_PAINT:
             draw();
             return 0;
-        case WM_DPICHANGED:
+        case WM_DPICHANGED: {
             dpi();
-            break;
+            RECT proposed = *reinterpret_cast<RECT *>(arg);
+            if (host)
+            {
+                badge.grab = {MulDiv(badge.grab.x, HIWORD(key), int(96 * badge.scale)),
+                              MulDiv(badge.grab.y, HIWORD(key), int(96 * badge.scale))};
+                positionHost();
+            }
+            else if (!full)
+                SetWindowPos(hwnd, nullptr, proposed.left, proposed.top, proposed.right - proposed.left,
+                             proposed.bottom - proposed.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            layout();
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
         case WM_GETMINMAXINFO:
             if (!host)
             {
@@ -314,29 +501,67 @@ struct Surface
             }
             return 0;
         case WM_SIZE:
+            if (key == SIZE_MINIMIZED)
+                return 0;
             if (target && LOWORD(arg) && HIWORD(arg))
                 target->Resize(D2D1::SizeU(LOWORD(arg), HIWORD(arg)));
             layout();
+            InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         case WM_KILLFOCUS:
             if (!host)
+            {
                 release();
+                escapeChord = 0;
+                if (controls.dismiss())
+                    InvalidateRect(hwnd, nullptr, FALSE);
+            }
             return 0;
-        case WM_SETFOCUS:
-            if (!host)
-                showBar();
+        case WM_DISPLAYCHANGE:
+        case WM_SETTINGCHANGE:
+            if (host && (m == WM_DISPLAYCHANGE || key == SPI_SETWORKAREA))
+                positionHost();
+            break;
+        case WM_CAPTURECHANGED:
+        case WM_CANCELMODE:
+            if (host)
+                badge.local = false;
+            break;
+        case WM_MOUSEHOVER:
+            if (host && !badge.local && !badge.remote && info.empty() &&
+                badge.hit({GET_X_LPARAM(arg), GET_Y_LPARAM(arg)}) == HostBadge::Grip)
+            {
+                badge.detail = true;
+                positionHost();
+            }
+            return 0;
+        case WM_MOUSELEAVE:
+            tracking = false;
+            if (host && badge.detail)
+            {
+                badge.detail = false;
+                positionHost();
+            }
+            if (!host && controls.dismiss())
+                InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         case WM_SETCURSOR:
-            if (!host && LOWORD(arg) == HTCLIENT)
+            if (LOWORD(arg) == HTCLIENT)
             {
-                POINT p;
-                GetCursorPos(&p);
-                ScreenToClient(hwnd, &p);
-                if (PtInRect(&img, p) && p.y >= ((bar || !info.empty()) ? panelHeight() : px(3)))
+                POINT p{};
+                if (GetCursorPos(&p) && ScreenToClient(hwnd, &p))
                 {
-                    SetCursor(nullptr);
-                    return TRUE;
+                    if (host)
+                    {
+                        auto hit = badge.hit(p);
+                        auto cursor = hit == HostBadge::Grip ? IDC_SIZEALL :
+                                      hit == HostBadge::Stop || hit == HostBadge::Cancel ? IDC_HAND : IDC_ARROW;
+                        SetCursor(LoadCursorW(nullptr, cursor));
+                    }
+                    else
+                        setPointer(p);
                 }
+                return TRUE;
             }
             break;
         case WM_SYSKEYUP:
@@ -346,7 +571,14 @@ struct Surface
             if (host || GetForegroundWindow() != hwnd)
                 return 0;
             bool up = (m == WM_SYSKEYUP || m == WM_KEYUP);
-            if (!up && (key == 'Q' || key == 'F') && (GetKeyState(VK_CONTROL) & 0x8000) &&
+            if (!up && key == VK_ESCAPE && controls.open)
+            {
+                controls.dismiss();
+                escapeChord = key;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            if (!up && (key == 'Q' || key == 'F' || key == 'M') && (GetKeyState(VK_CONTROL) & 0x8000) &&
                 (GetKeyState(VK_SHIFT) & 0x8000) && (GetKeyState(VK_MENU) & 0x8000))
             {
                 if (!(arg & (1 << 30)))
@@ -354,15 +586,17 @@ struct Surface
                     release();
                     if (key == 'Q')
                         closed = true;
+                    else if (key == 'M')
+                        minimize();
                     else
                         fullscreen();
                 }
-                escapeChord = true;
+                escapeChord = key;
                 return 0;
             }
-            if (escapeChord && up && (key == 'Q' || key == 'F'))
+            if (escapeChord == key && up)
             {
-                escapeChord = false;
+                escapeChord = 0;
                 return 0;
             }
             if (key == VK_F4 && (arg & (1 << 29)))
@@ -387,53 +621,14 @@ struct Surface
             bool wheel = m == WM_MOUSEWHEEL || m == WM_MOUSEHWHEEL;
             if (wheel)
                 ScreenToClient(hwnd, &p);
-            if (m == WM_MOUSEMOVE && !host && (p.y <= px(3) || (bar && p.y < px(48))) && !drag)
-                showBar();
-            if ((host || bar || !info.empty()) && !drag && p.y < panelHeight())
+            if (host)
             {
-                if (m == WM_LBUTTONDOWN)
-                {
-                    if (PtInRect(&stop, p))
-                        closed = true;
-                    if (!host && PtInRect(&toggle, p))
-                    {
-                        release();
-                        fullscreen();
-                    }
-                    if (!info.empty() && info[0] == L'%' && PtInRect(&cancel, p))
-                        push({6});
-                }
+                hostMouse(m, p);
                 return 0;
             }
-            if (host || GetForegroundWindow() != hwnd || (!drag && !PtInRect(&img, p)))
+            if (GetForegroundWindow() != hwnd || IsIconic(hwnd))
                 return 0;
-            int x = MulDiv(std::clamp(p.x - img.left, 0L, std::max(0L, img.right - img.left - 1)), 65535,
-                           std::max(1L, img.right - img.left - 1));
-            int y = MulDiv(std::clamp(p.y - img.top, 0L, std::max(0L, img.bottom - img.top - 1)), 65535,
-                           std::max(1L, img.bottom - img.top - 1));
-            if (wheel)
-                push({3, x, y, GET_WHEEL_DELTA_WPARAM(key), int(m == WM_MOUSEHWHEEL), rev});
-            else if (m == WM_MOUSEMOVE)
-                push({1, x, y, 0, 0, rev});
-            else
-            {
-                bool up = m == WM_LBUTTONUP || m == WM_RBUTTONUP || m == WM_MBUTTONUP;
-                int button = (m == WM_LBUTTONUP || m == WM_LBUTTONDOWN)
-                                 ? 1
-                                 : ((m == WM_RBUTTONUP || m == WM_RBUTTONDOWN) ? 2 : 3);
-                if (up)
-                {
-                    ReleaseCapture();
-                    drag = false;
-                }
-                else
-                {
-                    SetCapture(hwnd);
-                    drag = true;
-                }
-                push({2, x, y, button, int(up), rev});
-            }
-            return 0;
+            return viewerMouse(m, key, p, wheel);
         }
         }
         return DefWindowProcW(hwnd, m, key, arg);
@@ -470,12 +665,9 @@ extern "C" void lc_note(Surface *s, const wchar_t *text)
         return;
     s->info = text;
     if (s->host)
-    {
-        RECT r;
-        GetWindowRect(s->hwnd, &r);
-        SetWindowPos(s->hwnd, HWND_TOPMOST, 0, 0, r.right - r.left, s->panelHeight(),
-                     SWP_NOACTIVATE | SWP_NOMOVE);
-    }
+        s->positionHost();
+    else
+        s->layout();
     InvalidateRect(s->hwnd, nullptr, FALSE);
 }
 extern "C" int lc_pump(Surface *s, Event *e, bool focus)
@@ -486,26 +678,47 @@ extern "C" int lc_pump(Surface *s, Event *e, bool focus)
     if (s->closed || (s->host && (!IsWindowVisible(s->hwnd) || IsIconic(s->hwnd) ||
                                   !(GetWindowLongPtrW(s->hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST))))
         return -1;
+    if (s->host && s->badge.local)
+        s->localDrag();
     if (!s->host && focus)
     {
         ShowWindow(s->hwnd, SW_RESTORE);
         SetForegroundWindow(s->hwnd);
     }
-    if (s->bar && !s->host && GetTickCount64() > s->until)
+    if (!s->host && s->controls.tick(GetTickCount64()))
     {
-        if (s->pointerOnBar())
-            s->until = GetTickCount64() + 500;
-        else
-        {
-            s->bar = false;
-            InvalidateRect(s->hwnd, nullptr, FALSE);
-        }
+        InvalidateRect(s->hwnd, nullptr, FALSE);
+        s->refreshPointer();
     }
     if (s->queue.empty())
         return 0;
     *e = s->queue.front();
     s->queue.pop_front();
     return 1;
+}
+extern "C" bool lc_minimized(Surface *s)
+{
+    return IsIconic(s->hwnd) != FALSE;
+}
+extern "C" bool lc_badge_drag(Surface *s, const Event *e, bool canStart)
+{
+    if (!e)
+    {
+        s->badge.remote = false;
+        return false;
+    }
+    return s->remoteDrag(*e, canStart);
+}
+extern "C" void lc_pointer(Surface *s, BYTE pointer)
+{
+    if (pointer == s->pointer)
+        return;
+    s->pointer = pointer;
+    s->refreshPointer();
+}
+extern "C" void lc_wait()
+{
+    MsgWaitForMultipleObjectsEx(0, nullptr, 2, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
 }
 extern "C" void lc_close(Surface *s)
 {
@@ -536,8 +749,7 @@ extern "C" bool lc_inject(const Event *e, bool cleanup)
     }
     else
     {
-        POINT p{MulDiv(e->x, GetSystemMetrics(SM_CXSCREEN) - 1, 65535),
-                MulDiv(e->y, GetSystemMetrics(SM_CYSCREEN) - 1, 65535)};
+        POINT p = screenPoint(*e);
         if (!cleanup && isLocal(WindowFromPoint(p)))
             return false;
         // Avoid feeding a duplicate move back into a nested VM viewer.

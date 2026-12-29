@@ -50,8 +50,11 @@ struct Codec
     ComPtr<IMFMediaEventGenerator> events;
     ComPtr<IMFActivate> active;
     int need = 0, have = 0;
+    HANDLE pollTimer = nullptr;
     ~Codec()
     {
+        if (pollTimer)
+            CloseHandle(pollTimer);
         if (mft)
         {
             mft->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
@@ -140,6 +143,11 @@ struct Codec
         {
             if (!hardware())
                 return false;
+            // Sleep(1) can take an entire scheduler tick when the app is
+            // occluded. Use a dedicated short wait only while an async MFT
+            // has work in flight, with the old wait on unsupported systems.
+            pollTimer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                                TIMER_MODIFY_STATE | SYNCHRONIZE);
         }
         else if (FAILED(CoCreateInstance(encode ? CLSID_CMSH264EncoderMFT : CLSID_CMSH264DecoderMFT, nullptr,
                                          CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&mft))))
@@ -195,7 +203,12 @@ struct Codec
             auto hr = events->GetEvent(MF_EVENT_FLAG_NO_WAIT, &event);
             if (hr == MF_E_NO_EVENTS_AVAILABLE)
             {
-                Sleep(1);
+                LARGE_INTEGER due{};
+                due.QuadPart = -5000; // 0.5 ms in relative 100 ns units
+                if (pollTimer && SetWaitableTimer(pollTimer, &due, 0, nullptr, nullptr, FALSE))
+                    WaitForSingleObject(pollTimer, 8);
+                else
+                    Sleep(1);
                 continue;
             }
             if (FAILED(hr))

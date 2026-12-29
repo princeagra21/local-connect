@@ -5,7 +5,7 @@ import { join } from "node:path";
 import assert from "node:assert/strict";
 import { captureScreens } from "./screenshots.mjs";
 const docs = process.argv.includes("--screenshots");
-const dir = "../../evidence/ui-0.1.6/";
+const dir = "../../evidence/ui-0.1.8/";
 mkdirSync(dir, { recursive: true });
 const server = await preview({
   preview: { host: "127.0.0.1", port: 4218, strictPort: true },
@@ -599,6 +599,7 @@ try {
           {
             name: "Office PC",
             status: "Locked",
+            last_ip: "192.168.1.52",
             grant: "c",
             id: "7K3M5Q7P3TW3",
           },
@@ -614,6 +615,36 @@ try {
     );
     await page.getByText("Personal Laptop").waitFor();
     await fits();
+    await page.locator("#row-c").dblclick();
+    await page.getByText("Windows sign-in", { exact: true }).waitFor();
+    await fits();
+    if (width === 460 && scale === 1)
+      await page.screenshot({ path: dir + "locked.png" });
+    assert.equal(
+      await page.evaluate(() =>
+        window.test.calls.some((c) => c.type === "windows_sign_in"),
+      ),
+      false,
+    );
+    await btn("Open Remote Desktop").click();
+    await page.getByRole("dialog").waitFor({ state: "hidden" });
+    assert.deepEqual(await page.evaluate(() => window.test.calls.at(-1)), {
+      type: "windows_sign_in",
+      grant: "c",
+      address: "192.168.1.52",
+    });
+    const deviceStatus = (status) =>
+      page.evaluate((value) => {
+        window.test.state.devices.find((d) => d.grant === "c").status = value;
+        window.test.update({});
+      }, status);
+    await page.locator("#row-c").press("Enter");
+    await btn("Open Remote Desktop").waitFor();
+    await deviceStatus("Online");
+    await btn("Connect").waitFor();
+    assert.equal(await btn("Open Remote Desktop").count(), 0);
+    await btn("Cancel").click();
+    await deviceStatus("Locked");
     await page.locator("#row-d").click();
     if (width === 460 || scale === 2)
       await page.screenshot({
@@ -671,6 +702,24 @@ try {
         address: "192.168.1.45",
       },
     );
+    await page.evaluate(() =>
+      window.test.update({
+        active: {
+          name: "Design PC",
+          grant: "a",
+          host: false,
+          phase: "Connected",
+        },
+      }),
+    );
+    await btn("Show remote desktop").waitFor();
+    await fits();
+    await btn("Show remote desktop").click();
+    assert.deepEqual(await page.evaluate(() => window.test.calls.at(-1)), {
+      type: "open",
+      grant: "a",
+    });
+    await page.evaluate(() => window.test.update({ active: null }));
     await page.evaluate(() =>
       window.test.update({
         pair: {
@@ -733,7 +782,7 @@ try {
       width,
       scale,
       mode,
-      "live Find PCs after empty search, selected LAN only, direct IP success and failure, no automatic pairing, nearby, LAN memory, ID + IP, retry, edit/remove, consent, reconnect, statistics",
+      "discovery, direct IP, LAN memory, consent, reconnect, locked PC sign-in, unlock, show viewer, statistics",
     );
   }
   assert.deepEqual(errors, []);

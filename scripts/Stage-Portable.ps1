@@ -1,4 +1,6 @@
 # Run after the portable Tauri build. No installer or user data is included.
+[CmdletBinding()]
+param([switch]$SideBySide)
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
@@ -12,7 +14,8 @@ try {
         throw 'Check the portable build metadata and quick start version.'
     }
 
-    $folder = (New-Item -Path portable -ItemType Directory -Force).FullName
+    $destination = if ($SideBySide) { "Local-Connect-Portable-$version" } else { 'portable' }
+    $folder = (New-Item -Path $destination -ItemType Directory -Force).FullName
     $archive = "Local-Connect-Portable-$version.zip"
     $exe = 'Local-Connect-Portable.exe'
     $notice = 'THIRD-PARTY-NOTICES.txt'

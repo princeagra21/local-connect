@@ -1,4 +1,4 @@
-# Local Connect 0.1.6 Portable kaise use karein
+# Local Connect 0.1.8 Portable kaise use karein
 
 [Local Connect](https://github.com/princeagra21/local-connect) ek open-source Windows remote desktop app hai. Iska source [MIT license](LICENSE) ke saath milta hai. Source se build banaane ke liye [Windows build guide](https://github.com/princeagra21/local-connect/blob/main/docs/BUILDING.md) dekhein.
 
@@ -6,7 +6,7 @@
 
 ## App kholte hi doosre PC dekhein
 
-1. Dono PCs par purani copy ko tray se **Quit app** karein. ZIP extract karke **Local-Connect-Portable.exe** ek fixed folder se kholein. Title mein **Portable 0.1.6** check karein. Usi Windows user ke purane portable devices aur ID milenge. Installed app ki ID alag hai.
+1. Dono PCs par purani copy ko tray se **Quit app** karein. ZIP extract karke **Local-Connect-Portable.exe** ek fixed folder se kholein. Title mein **Portable 0.1.8** check karein. Usi Windows user ke purane portable devices aur ID milenge. Installed app ki ID alag hai.
 2. **Jis PC ki screen dekhni hai** us par Private LAN apne aap chalu hoga. Agar trusted office network ko Windows Public dikhata hai, to **Trust & remember** ek baar chunein. App us LAN par PC ka naam, ID aur pairing requests ke liye address share karegi. Public hotspot par ye permission na dein. Windows permission maange to sirf apne trusted network par office policy ke mutabik faisla karein. App firewall ki settings nahi badalti.
 3. **Jis PC se control karna hai** us par Devices khula rakhein. Doosra PC jab Local Connect ka jawab dega, tab uska naam, ID aur IP **Nearby** mein apne aap aayega. Naam na mile to ID dekhein. **My ID** se doosre PC ki ID milayein aur **Pair** chunein. Iske liye controller par incoming permission ki zaroorat nahi hai.
 4. Dono screens par 8 digits milayein. Alag code ya anjaan request par **Deny** karein. Agar aapki hi request hai aur code same hai, to controller par **Codes match** aur doosre PC par **Allow future access** chunein. 60 seconds ke andar ye dono chunaav karein.
@@ -43,9 +43,12 @@ Agar saved PC **Offline** hai to double-click karke **Reconnect** ka IP us PC ke
 ## Kaam karte waqt
 
 - Laptop signed in, awake aur unlocked hona chahiye. Us par app chalti rehni chahiye. App band karne ki jagah tray mein rakh sakte hain.
-- Viewer chhodne ke liye **Ctrl + Alt + Shift + Q** dabayein. Full screen badalne ke liye **Ctrl + Alt + Shift + F** dabayein. Upar mouse le jaane par bhi controls milte hain.
-- Session shuru hone ke baad text ya files **Ctrl+C** se copy karein. File ready hone ka message aane ke baad doosri taraf Explorer mein **Ctrl+V** karein. Paste khatam hone tak connection khula rakhein. Ek baar mein 100 files aur total 2 GiB tak, ya 1 MiB tak text bhej sakte hain. Folders support nahi hote.
-- Session ke dauran dono computers par naya copy kiya hua data share ho sakta hai. Password, personal documents aur doosra sensitive data copy na karein.
+- Left edge ke beech mein chhote arrow par mouse rokein ya click karein. **Minimize** se apne PC par wapas aayein. Taskbar ya Devices mein **Show** se wahi session dobara kholein. **Esc** se menu band karein.
+- **Ctrl + Alt + Shift + M** se minimize, **Ctrl + Alt + Shift + F** se full screen aur **Ctrl + Alt + Shift + Q** se disconnect karein. Dono PCs par 0.1.8 chalane se supported mouse pointers local speed par move kar sakte hain.
+- Jis PC ko control kar rahe hain, us par **Sharing** ke paas ke dots ya label ko pakadkar screen par kahin bhi drag karein. Ye remote viewer se bhi move hota hai. Host par mouse ko label par rokne se doosre PC ka naam dikhega. **Stop** hamesha host par available hai.
+- Session shuru hone ke baad File Explorer mein local drive se file chunein aur **Ctrl+C** karein. **Files ready** dikhne par doosre PC ke Explorer mein destination folder kholkar **Ctrl+V** karein. Doosri direction mein bhi yahi steps hain. Paste poora hone tak kuch aur copy na karein aur session khula rakhein.
+- Ek baar mein 100 regular files aur total 2 GiB tak, ya 1 MiB tak text bhej sakte hain. Folders, links aur network drives support nahi hote. Dikkat aaye to pehle Downloads mein rakhi ek chhoti .txt file se check karein.
+- Minimize karne par bhi clipboard aur file transfer chalte rehte hain. Dono computers par naya copy kiya hua data share ho sakta hai. Password, personal documents aur doosra sensitive data copy na karein.
 - Laptop par **Stop** dabane se abhi ka connection band hota hai. Future access hatane ke liye **My ID → Who can access this computer → Revoke** chunein. Sirf trusted computer ko permission dein. Is permission se saamne wala signed-in user ke apps aur files use kar sakta hai.
 - **Settings → Pause incoming access** se naye requests rukte hain. Portable app startup entry nahi banata. **Quit app** se app poori tarah band hoti hai.
 
@@ -59,9 +62,11 @@ Text aur files ki ginti se pata chalta hai ki Local Connect ne kitna data doosri
 
 ## Agar device nahi mil raha
 
-- Dono par Local Connect 0.1.6 khula ho. **My ID** mein host ke physical network ke saamne **Listening** dekhein. **Settings → Pause incoming access** band ho. Sirf Hyper-V chalu hone se office PC nahi milega. VM ke liye uska alag Hyper-V network chunein.
+- Dono par Local Connect 0.1.8 khula ho. **My ID** mein host ke physical network ke saamne **Listening** dekhein. **Settings → Pause incoming access** band ho. Sirf Hyper-V chalu hone se office PC nahi milega. VM ke liye uska alag Hyper-V network chunein.
 - Cable aur Wi-Fi mix kar sakte hain. Dono devices ek hi private IPv4 subnet par hon. Misaal ke liye, 192.168.1.18/24 aur 192.168.1.42/24 ek subnet mein hain. Same internet hone par bhi guest Wi-Fi, client isolation ya alag VLAN se connection ruk sakta hai.
 - **Find PCs** ko reply na mile to **ID + IP** try karein. Agar isse connection ban jaye to broadcast ya multicast filter ho sakta hai. **PC found** ke baad session fail ho to **Check firewall** mein dikhaya gaya poora EXE path, Windows profile aur UDP ports IT admin se check karayein. Installed app ya kisi doosre folder ke rule se ye copy cover hona zaroori nahi hai.
 - Sirf trusted subnet ke liye IT policy ke mutabik rule check karein. UDP 47182 lookup ke liye hai. Session ka port aam taur par UDP 47181 hai. **Check firewall** mein actual port dekhein. mDNS ke liye UDP 5353 use ho sakta hai. Firewall band ya router port forward na karein.
 
-**Locked** dikhe to laptop ko locally unlock karein. **Access removed** ke baad purani row remove karke dobara approval lein. Is build ka do alag physical office PCs par poora test abhi baaki hai.
+**Locked** dikhe to saved PC par double-click karein. Wahin unlock karne par **Connect** dikhega. Agar doosre PC par Windows Remote Desktop pehle se enabled hai aur aapke paas sign-in permission hai, to **Open Remote Desktop** se Windows ki alag window kholein. PC aur certificate verify karke sirf Windows mein sign in karein. Windows Home par incoming RDP support nahi hai. Local Connect lock screen control nahi karta.
+
+**Access removed** ke baad purani row remove karke dobara approval lein. Is build ka do alag physical office PCs par poora test abhi baaki hai.

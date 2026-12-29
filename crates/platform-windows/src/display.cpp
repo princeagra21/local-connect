@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <vector>
+#include "pointer.h"
 using Microsoft::WRL::ComPtr;
 extern "C" bool lc_unlocked();
 
@@ -20,7 +21,8 @@ struct Source
     ComPtr<IDXGIOutputDuplication> duplicate;
     ComPtr<ID3D11Texture2D> staging;
     std::vector<BYTE> previousGdi;
-    bool initialized = false, hardwareCursor = false;
+    bool initialized = false, hardwareCursor = false, separate = false;
+    BYTE shape = 0;
     void setupDuplication()
     {
         ComPtr<IDXGIFactory1> factory;
@@ -120,13 +122,17 @@ struct Source
         context->Unmap(staging.Get(), 0);
         return result > 0;
     }
-    int capture()
+    int capture(BYTE *pointer)
     {
         if (!bits || !lc_unlocked())
             return -1;
         if (sw != GetSystemMetrics(SM_CXSCREEN) || sh != GetSystemMetrics(SM_CYSCREEN))
             return -2;
         bool copied = false, needsCursor = true;
+        if (pointer)
+            *pointer = shape;
+        CURSORINFO cursor = {sizeof(CURSORINFO)};
+        bool queried = false;
         if (duplicate)
         {
             ComPtr<IDXGIResource> resource;
@@ -136,10 +142,22 @@ struct Source
                 return 0;
             if (SUCCEEDED(hr))
             {
-                copied = copyGpu(resource.Get());
                 if (info.LastMouseUpdateTime.QuadPart != 0)
                     hardwareCursor = info.PointerPosition.Visible != 0;
                 needsCursor = hardwareCursor;
+                if (pointer && needsCursor)
+                {
+                    queried = GetCursorInfo(&cursor) != FALSE;
+                    // A hardware pointer moving over an unchanged desktop changes
+                    // no video pixels. Reuse the clean DIB for the codec's idle tail.
+                    if (separate && queried && !info.LastPresentTime.QuadPart && pointerShape(cursor))
+                    {
+                        *pointer = shape = pointerShape(cursor);
+                        duplicate->ReleaseFrame();
+                        return 0;
+                    }
+                }
+                copied = copyGpu(resource.Get());
                 duplicate->ReleaseFrame();
             }
             if (FAILED(hr) && hr != DXGI_ERROR_WAIT_TIMEOUT)
@@ -157,11 +175,13 @@ struct Source
         }
         if (!copied)
             return -1;
-        if (needsCursor)
+        shape = 0;
+        if (needsCursor && (queried || GetCursorInfo(&cursor)) && (cursor.flags & CURSOR_SHOWING))
         {
-            CURSORINFO cursor = {sizeof(CURSORINFO)};
+            if (pointer)
+                shape = pointerShape(cursor);
             ICONINFO ii{};
-            if (GetCursorInfo(&cursor) && (cursor.flags & CURSOR_SHOWING) && GetIconInfo(cursor.hCursor, &ii))
+            if (!shape && GetIconInfo(cursor.hCursor, &ii))
             {
                 DrawIconEx(dc, MulDiv(cursor.ptScreenPos.x - int(ii.xHotspot), w, sw),
                            MulDiv(cursor.ptScreenPos.y - int(ii.yHotspot), h, sh), cursor.hCursor,
@@ -173,6 +193,9 @@ struct Source
                     DeleteObject(ii.hbmMask);
             }
         }
+        separate = shape != 0;
+        if (pointer)
+            *pointer = shape;
         GdiFlush();
         initialized = true;
         // DXGI already notifies us of screen/pointer changes. Only the
@@ -202,10 +225,10 @@ extern "C" Source *lc_source(int w, int h, int *width, int *height)
     *height = s->h;
     return s;
 }
-extern "C" int lc_frame(Source *s, void **bits)
+extern "C" int lc_frame(Source *s, void **bits, BYTE *pointer)
 {
     *bits = s->bits;
-    return s->capture();
+    return s->capture(pointer);
 }
 extern "C" void lc_source_drop(Source *s)
 {

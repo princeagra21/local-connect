@@ -8,7 +8,7 @@ use quinn::{RecvStream, SendStream};
 pub use stats::SessionStats;
 use std::{sync::atomic::AtomicBool, thread};
 use tokio::{
-    sync::mpsc,
+    sync::{mpsc, watch},
     time::{sleep, timeout},
 };
 const HANG: Duration = Duration::from_secs(5);
@@ -27,6 +27,11 @@ pub(crate) struct Progress {
     pub restricted: AtomicBool,
 }
 impl Progress {
+    fn paste_ready(&self, generation: u32) -> bool {
+        self.clipboard_sent.load(Ordering::Acquire) == generation as u64
+            && !self.sending.load(Ordering::Acquire)
+            && !self.receiving.load(Ordering::Acquire)
+    }
     pub fn copied(&self, sent: bool, files: usize) {
         self.performance.copied(sent, files);
     }
@@ -55,6 +60,20 @@ impl Progress {
         v.0.clone()
     }
 }
+#[test]
+fn paste_waits_for_the_current_clipboard_in_both_directions() {
+    let p = Progress::default();
+    p.clipboard_sent.store(11, Ordering::Release);
+    assert!(!p.paste_ready(12));
+    p.sending.store(true, Ordering::Release);
+    p.clipboard_sent.store(12, Ordering::Release);
+    assert!(!p.paste_ready(12));
+    p.sending.store(false, Ordering::Release);
+    p.receiving.store(true, Ordering::Release);
+    assert!(!p.paste_ready(12));
+    p.receiving.store(false, Ordering::Release);
+    assert!(p.paste_ready(12));
+}
 struct Pixels {
     header: FrameHeader,
     data: Vec<u8>,
@@ -71,8 +90,19 @@ struct Pipe {
     latest: Arc<Mutex<Option<Pixels>>>,
     ready: Arc<AtomicBool>,
     seen: Arc<AtomicBool>,
+    pointer: watch::Sender<u8>,
 }
 impl Pipe {
+    fn new(shared: Active) -> Arc<Self> {
+        Arc::new(Self {
+            shared,
+            geometry: Default::default(),
+            latest: Default::default(),
+            ready: Default::default(),
+            seen: Default::default(),
+            pointer: watch::Sender::new(0),
+        })
+    }
     fn window(
         self: Arc<Self>,
         mut rx: mpsc::Receiver<Event>,
@@ -121,6 +151,7 @@ impl Pipe {
             if a.host {
                 let revision = self.geometry.load(Ordering::Acquire);
                 if revision != last_rev {
+                    window.end_badge_drag();
                     held.release();
                     last_rev = revision;
                 }
@@ -130,20 +161,23 @@ impl Pipe {
                     }
                     let Ok(e) = rx.try_recv() else { break };
                     if e.kind == 5 {
+                        window.end_badge_drag();
                         held.release();
                         continue;
                     }
                     if revision == 0 || e.revision != revision {
                         continue;
                     }
-                    if held.send(e)? {
+                    if held.send(&window, e)? {
                         a.progress.performance.input(e.kind, e.flags);
                     } else if e.kind != 1 {
                         a.progress.restricted.store(true, Ordering::Release);
                     }
                 }
-            } else {
-                // Never stall the decoder behind Direct2D or a window resize.
+            } else if !window.minimized() {
+                let shape = *self.pointer.borrow();
+                window.pointer(shape);
+                // Keep decoding in the background, retaining only the newest picture on restore.
                 let next = self.latest.lock().unwrap().take();
                 if let Some(frame) = next {
                     let h = frame.header;
@@ -153,7 +187,7 @@ impl Pipe {
                     self.seen.store(true, Ordering::Release);
                 }
             }
-            thread::sleep(Duration::from_millis(2));
+            window.wait();
         }
         Ok(())
     }
@@ -162,15 +196,78 @@ impl Pipe {
 // handling and frame transport remain the same as in an interactive session.
 trait Source {
     fn size(&self) -> (u32, u32);
-    fn next(&mut self) -> Result<win::CaptureState<'_>>;
+    fn next(&mut self, pointer: &watch::Sender<u8>) -> Result<win::CaptureState<'_>>;
 }
 impl Source for win::Capture {
     fn size(&self) -> (u32, u32) {
         (self.width, self.height)
     }
-    fn next(&mut self) -> Result<win::CaptureState<'_>> {
-        self.frame()
+    fn next(&mut self, pointer: &watch::Sender<u8>) -> Result<win::CaptureState<'_>> {
+        if pointer.receiver_count() == 0 {
+            return self.frame();
+        }
+        let mut cursor = 0;
+        let frame = self.frame_with_pointer(Some(&mut cursor))?;
+        pointer.send_if_modified(|old| {
+            let changed = *old != cursor;
+            *old = cursor;
+            changed
+        });
+        Ok(frame)
     }
+}
+// Bound the CPU cost of software H.264 on slower machines. Downshift after
+// sustained overruns and require spare capacity before trying 60 Hz again.
+struct Cadence {
+    fast: bool,
+    adaptive: bool,
+    streak: u8,
+}
+impl Cadence {
+    fn new(fast: bool, hardware: bool) -> Self {
+        Self {
+            fast,
+            adaptive: fast && !hardware,
+            streak: 0,
+        }
+    }
+    fn next(&mut self, encoding: Duration) -> Duration {
+        if self.adaptive {
+            let switch = if self.fast {
+                encoding > Duration::from_millis(17)
+            } else {
+                encoding < Duration::from_millis(13)
+            };
+            if !switch {
+                self.streak = 0;
+            } else {
+                self.streak += 1;
+                if self.streak >= if self.fast { 6 } else { 24 } {
+                    self.fast = !self.fast;
+                    self.streak = 0;
+                }
+            }
+        }
+        Duration::from_micros(if self.fast { 16667 } else { 33333 })
+    }
+}
+#[test]
+fn software_cadence_resists_jitter_and_recovers() {
+    let mut cadence = Cadence::new(true, false);
+    let slow = Duration::from_millis(20);
+    let quick = Duration::from_millis(8);
+    for _ in 0..5 {
+        cadence.next(slow);
+    }
+    assert_eq!(cadence.next(quick).as_micros(), 16667);
+    for _ in 0..6 {
+        cadence.next(slow);
+    }
+    for _ in 0..23 {
+        assert_eq!(cadence.next(quick).as_micros(), 33333);
+    }
+    assert_eq!(cadence.next(quick).as_micros(), 16667);
+    assert_eq!(Cadence::new(false, false).next(quick).as_micros(), 33333);
 }
 fn capture<S: Source>(
     pipe: Arc<Pipe>,
@@ -184,6 +281,10 @@ fn capture<S: Source>(
     let (mut w, mut h) = (1920, 1080);
     let mut quality = 87;
     let mut try_hw = true;
+    #[cfg(test)]
+    if std::env::var_os("LC_MOTION_SOFTWARE").is_some() {
+        try_hw = false;
+    }
     let mut try_sw = true;
     'source: loop {
         let mut src = create(w, h)?;
@@ -202,7 +303,7 @@ fn capture<S: Source>(
                 })
         };
         let hardware = avc.as_ref().is_some_and(|c| c.hardware);
-        let interval = Duration::from_micros(if hardware { 16667 } else { 33333 });
+        let mut cadence = Cadence::new(avc.as_ref().is_some_and(|c| c.fps == 60), hardware);
         let mut deadline = Instant::now();
         let mut slow = 0;
         // Some decoders retain one access unit. Send one more after a still
@@ -217,7 +318,7 @@ fn capture<S: Source>(
                 continue;
             }
             let start = Instant::now();
-            let bgra = match src.next()? {
+            let bgra = match src.next(&pipe.pointer)? {
                 win::CaptureState::Changed => break,
                 win::CaptureState::Frame(bgra) => {
                     tail = avc
@@ -238,6 +339,7 @@ fn capture<S: Source>(
             if a.stop.is_cancelled() {
                 return Ok(());
             }
+            let encode_start = Instant::now();
             let (codec, data) = if let Some(encoder) = avc.as_mut() {
                 match encoder.process(bgra) {
                     Ok(data) => (Codec::H264, data),
@@ -253,6 +355,7 @@ fn capture<S: Source>(
             } else {
                 (Codec::Jpeg, lc_media::encode(bgra, width, height, quality)?)
             };
+            let interval = cadence.next(encode_start.elapsed());
             sequence += 1;
             let header = FrameHeader {
                 session: a.session,
@@ -310,16 +413,9 @@ fn decode_stream(pipe: Arc<Pipe>, mut rx: mpsc::Receiver<Pixels>) -> Result<()> 
                 avc = win::Avc::new(false, true, h.width, h.height)
                     .or_else(|| win::Avc::new(false, false, h.width, h.height));
             }
-            progress.message(&format!(
-                "{} • {} × {}",
-                if h.codec == Codec::Jpeg {
-                    "JPEG fallback"
-                } else {
-                    "H.264"
-                },
-                h.width,
-                h.height
-            ));
+            if h.codec == Codec::Jpeg {
+                progress.message("Using JPEG video fallback");
+            }
         }
         let pixels = match h.codec {
             Codec::Jpeg => lc_media::decode(&frame.data, h.width, h.height)?,
@@ -469,22 +565,18 @@ async fn viewer(
             if ctrl && e.kind == 4 && e.data == 86 && e.flags & 1 == 0 {
                 // Allow a fresh clipboard generation to be acknowledged before Ctrl+V.
                 let at = Instant::now();
-                while pipe.shared.progress.clipboard_sent.load(Ordering::SeqCst)
-                    != win::sequence() as u64
-                    && at.elapsed() < Duration::from_millis(350)
-                {
+                let p = &pipe.shared.progress;
+                while !p.paste_ready(win::sequence()) && at.elapsed() < Duration::from_millis(650) {
                     sleep(Duration::from_millis(8)).await;
                 }
-                if pipe.shared.progress.copy_failed.load(Ordering::Acquire) {
-                    pipe.shared
-                        .progress
-                        .message("Clipboard copy failed. Copy again before pasting.");
+                if !p.paste_ready(win::sequence()) {
+                    if !p.sending.load(Ordering::Acquire) && !p.receiving.load(Ordering::Acquire) {
+                        p.message("Clipboard pending. Wait and paste again.");
+                    }
                     continue;
                 }
-                if pipe.shared.progress.sending.load(Ordering::Acquire) {
-                    pipe.shared
-                        .progress
-                        .message("Wait for the file copy to finish, then paste again.");
+                if p.copy_failed.load(Ordering::Acquire) {
+                    p.message("Clipboard copy failed. Copy again before pasting.");
                     continue;
                 }
             }
@@ -536,6 +628,35 @@ async fn heartbeat(mut link: Link, p: &Progress) -> Result<()> {
     };
     tokio::select! {r=writer=>r,r=reader=>r}
 }
+// The second unidirectional stream is optional and opens only after the
+// original input/video streams. A legacy peer never opts in, so it keeps its
+// embedded cursor. Clipboard transfers use bidirectional streams.
+async fn pointer_stream(conn: &quinn::Connection, pipe: &Pipe) -> Result<()> {
+    const REQUEST: &[u8] = b"LC-pointer-1";
+    if pipe.shared.host {
+        let mut request = conn.accept_uni().await?;
+        ensure!(request.read_to_end(REQUEST.len()).await? == REQUEST);
+        let mut out = conn.open_uni().await?;
+        out.set_priority(40)?;
+        let mut changes = pipe.pointer.subscribe();
+        loop {
+            changes.changed().await?;
+            let shape = *changes.borrow_and_update();
+            out.write_all(&[shape]).await?;
+        }
+    } else {
+        let mut request = conn.open_uni().await?;
+        request.write_all(REQUEST).await?;
+        request.finish()?;
+        let mut shapes = conn.accept_uni().await?;
+        let mut next = [0];
+        loop {
+            shapes.read_exact(&mut next).await?;
+            ensure!(next[0] <= 14, "Invalid pointer shape");
+            pipe.pointer.send_replace(next[0]);
+        }
+    }
+}
 async fn open_streams(conn: &quinn::Connection, host: bool) -> Result<(SendStream, RecvStream)> {
     let mut out = conn.open_uni().await?;
     out.set_priority(if host { 5 } else { 50 })?;
@@ -548,13 +669,7 @@ async fn open_streams(conn: &quinn::Connection, host: bool) -> Result<(SendStrea
 }
 pub(super) async fn run(hub: &Hub, a: &Active, mut link: Link) -> Result<bool> {
     let conn = link.conn.clone();
-    let pipe = Arc::new(Pipe {
-        shared: a.clone(),
-        geometry: Default::default(),
-        ready: Default::default(),
-        latest: Default::default(),
-        seen: Default::default(),
-    });
+    let pipe = Pipe::new(a.clone());
     let (tx, rx) = mpsc::channel(256);
     let (keys, events) = mpsc::channel(256);
     let (start, started) = oneshot::channel();
@@ -592,7 +707,12 @@ pub(super) async fn run(hub: &Hub, a: &Active, mut link: Link) -> Result<bool> {
             hub.changed("session_changed");
             clipboard::bridge(a, &conn, &hub.folder).await
         };
-        tokio::select! {r=interacting=>r,r=heartbeat(link,&a.progress)=>r,r=progress=>r}
+        tokio::select! {
+            r=interacting=>r,
+            r=heartbeat(link,&a.progress)=>r,
+            r=pointer_stream(&conn,&pipe)=>r,
+            r=progress=>r
+        }
     };
     let result = tokio::select! {biased;_=a.stop.cancelled()=>Ok(()),r=stream=>r};
     let reason = conn.close_reason();
@@ -620,15 +740,7 @@ pub(super) async fn run(hub: &Hub, a: &Active, mut link: Link) -> Result<bool> {
 pub(super) async fn synthetic_stream(grant: Id, controller: Link, receiver: Link) -> Result<()> {
     let sid = controller.claim.request;
     assert_eq!(sid, receiver.claim.request);
-    let new_pipe = |host| {
-        Arc::new(Pipe {
-            shared: Active::new(grant, host, "test".into(), sid),
-            geometry: Default::default(),
-            latest: Default::default(),
-            ready: Default::default(),
-            seen: Default::default(),
-        })
-    };
+    let new_pipe = |host| Pipe::new(Active::new(grant, host, "test".into(), sid));
     let send = new_pipe(true);
     let show = new_pipe(false);
     let ((up, down), (video, input)) = tokio::try_join!(
@@ -639,6 +751,18 @@ pub(super) async fn synthetic_stream(grant: Id, controller: Link, receiver: Link
     let (keys, events) = mpsc::channel(2);
     let (sink, mut received) = mpsc::channel(2);
     let check = async {
+        timeout(Duration::from_secs(2), async {
+            while send.pointer.receiver_count() == 0 {
+                sleep(Duration::from_millis(1)).await;
+            }
+            let mut pointer = show.pointer.subscribe();
+            for shape in [1, 2, 14, 0] {
+                send.pointer.send_replace(shape);
+                pointer.changed().await.unwrap();
+                assert_eq!(*pointer.borrow_and_update(), shape);
+            }
+        })
+        .await?;
         for i in 1..=3u64 {
             let (width, height) = if i == 1 { (320, 180) } else { (640, 360) };
             let image = [38u8 * i as u8, 91, 210, 255].repeat((width * height) as usize);
@@ -724,6 +848,8 @@ pub(super) async fn synthetic_stream(grant: Id, controller: Link, receiver: Link
     };
     tokio::select! {biased;
         result=check=>result,
+        result=pointer_stream(&controller.conn,&show)=>result,
+        result=pointer_stream(&receiver.conn,&send)=>result,
         result=host_stream(send.clone(),video,input,sink,frames)=>{result?;bail!("Test sender stopped early")},
         result=viewer(show.clone(),up,down,events)=>{result?;bail!("Test receiver stopped early")},
     }
