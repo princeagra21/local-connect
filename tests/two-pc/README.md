@@ -1,0 +1,16 @@
+# Two-computer acceptance run
+
+Use two authorized Windows 11 x64 test machines A and B with distinct standard accounts, no personal data, and the same known-good build hash. Include both Home and Pro. Keep the router active and disconnect its Internet uplink. Do not change lock policies. Use a third authorized controller for contention testing. Record each run in a copy of acceptance.csv.
+
+1. Install the release on both systems. Open twice, then quit and relaunch. Check tray behavior, startup opt-in, stable ID, QR rotation and the absence of an automatic control session.
+2. Add B on A. Test malformed, self, missing and duplicate IDs. Test denial, cancellation, window close, code mismatch and 60-second expiry before approving. B must show the expected requester and start with Deny focused. Use different test pairings if needed.
+3. Pair correctly, rename the shortcut, restart both apps and let B's IP change. Check the name and authenticated status. A second double-click must focus the existing viewer.
+4. Open Notepad on B through A. Type English and Hindi, select text, scroll, drag, and change window size. Try 100%, 125%, 150% and 200% scaling. Use Ctrl+Alt+Shift+F to enter and leave full screen.
+5. Run Make-Samples.ps1 on a test machine in a working directory. It creates two sample files in a new unique folder and prints their hashes. Copy both files via Explorer. Wait for completion, then paste on the other PC. Verify with Get-FileHash on the received paths. Repeat in reverse. Also test Unicode text, context menu copy, a name conflict, a cancelled large transfer and a bounded low-space test volume. Preserve originals.
+6. Drop the connection while holding a modifier. Restore the LAN in under ten seconds, verify a fresh frame and no stuck input or replay. Repeat with a longer outage. Test local Stop during transfer, disconnect, lock, sleep, user switching, and protected prompts. Do not attempt to interact with a secure desktop. Unlock locally before the next session.
+7. Delete a shortcut while offline. Re-pair after restoring connectivity, then confirm a delayed old removal leaves the new and reverse grants intact. Revoke from B while transferring. Check the old controller cannot reconnect. Check a different identity cannot use the old authorization.
+8. Verify single-instance and update behavior. Quit, check listeners are gone, and uninstall on an expendable profile. Confirm that the data removal choice behaves as described.
+9. Record results separately for wired gigabit and Wi-Fi. Run Measure-Session.ps1 with -Seconds 300 and -Link Wired or WiFi on each end. It exports the main process CPU share and working set. Collect additional graphics counters and network traces independently. Avoid sensitive screen content.
+10. Measure 30 starts, 30 warm opens, 5 minutes of actual motion, 50 reconnect cycles, and two hours of sustained use. Record cold opens separately. Measure input-to-display with a high-speed camera over at least 100 events. Include device and display details, sampling uncertainty, p50 and p95. A ping or codec benchmark alone cannot establish end-to-end input latency.
+
+Keep measurements and test files private. Redact any real IDs, filenames or screen content before sharing results.

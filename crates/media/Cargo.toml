@@ -1,0 +1,13 @@
+[package]
+name = "lc-media"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+lc-protocol.workspace = true
+jpeg-encoder = {version="0.6", features=["simd"]}
+zune-jpeg = "0.5"
+zune-core = "0.5"

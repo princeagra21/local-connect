@@ -1,0 +1,6 @@
+{
+  "identifier":"local",
+  "description":"Only the bundled devices window may listen to changes.",
+  "windows":["main"],
+  "permissions":["core:event:allow-listen","core:event:allow-unlisten"]
+}

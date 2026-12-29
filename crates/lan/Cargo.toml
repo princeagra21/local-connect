@@ -1,0 +1,22 @@
+[package]
+name = "lc-lan"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+lc-protocol.workspace = true
+quinn.workspace = true
+rustls.workspace = true
+ring.workspace = true
+base64.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+serde.workspace = true
+rcgen = {version = "0.14", default-features = false, features = ["ring","crypto"]}
+mdns-sd = "0.17"
+socket2 = "0.6"
+x509-parser = "0.18"
+zeroize = "1"
