@@ -1,0 +1,147 @@
+name: Windows CI and release
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  windows:
+    name: Test and package Windows x64
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      RUSTUP_TOOLCHAIN: '1.96.0'
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.15.0'
+          package-manager-cache: false
+      - name: Install Rust with rustfmt
+        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rustfmt
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+      - name: Test the app and build MSI, setup EXE and portable ZIP
+        run: ./scripts/Build.ps1 -TestUI
+      - name: Test archives and check every SHA-256 hash
+        id: check
+        shell: pwsh
+        run: |
+          $version = (Get-Content apps/desktop/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid version' }
+          Set-Location -LiteralPath "release/$version"
+          $lines = Get-Content -LiteralPath SHA256SUMS.txt
+          if ($lines.Count -ne 3) { throw 'Expected exactly three packages' }
+          foreach ($line in $lines) {
+            $hash, $file = $line -split '  ', 2
+            if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $hash) { throw "Invalid checksum for $file" }
+            7z t $file
+            if ($LASTEXITCODE -ne 0) { throw "Failed to unpack $file" }
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - name: Save verified Windows packages
+        id: upload
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64-${{ steps.check.outputs.version }}-${{ github.run_attempt }}
+          path: release/${{ steps.check.outputs.version }}/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  publish:
+    name: Publish a new version on GitHub
+    needs: windows
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.windows.outputs.version }}
+    steps:
+      - name: Check for an existing release
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="v$VERSION"
+          api="repos/$GITHUB_REPOSITORY"
+          published=$(gh api --paginate "$api/releases?per_page=100" --jq '.[] | select(.draft == false) | .tag_name')
+          if grep -Fxq "$tag" <<< "$published"; then
+            echo "Release $tag already exists. Its assets are unchanged." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [[ "$(gh api "$api/commits/main" --jq .sha)" != "$GITHUB_SHA" ]]; then
+            echo "A newer commit is on main. Skipping publication." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          refs=$(gh api "$api/git/matching-refs/tags/$tag" --jq '.[].ref')
+          if grep -Fxq "refs/tags/$tag" <<< "$refs"; then
+            echo "::error::Tag $tag exists without a public release. Check the tag or draft before retrying."
+            exit 1
+          fi
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+      - name: Download this run's packages
+        if: steps.plan.outputs.publish == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.windows.outputs.artifact }}
+          merge-multiple: true
+          path: packages
+          digest-mismatch: error
+      - name: Verify, publish and compare GitHub asset digests
+        if: steps.plan.outputs.publish == 'true'
+        working-directory: packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          assets=("Local-Connect-$VERSION-x64.msi" "Local-Connect-$VERSION-x64-setup.exe" "Local-Connect-Portable-$VERSION.zip")
+          # Validate the exact filenames before letting sha256sum read the manifest.
+          diff -u <(printf '%s\n' "${assets[@]}") <(cut -c 67- SHA256SUMS.txt)
+          sha256sum --check --strict SHA256SUMS.txt
+          assets+=(SHA256SUMS.txt)
+          repo="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          **Windows x64** · Choose one package for each PC.
+
+          | Download | Use it for |
+          | --- | --- |
+          | Setup EXE | Install for your Windows account. Includes the offline WebView2 installer. |
+          | MSI | Install for all users or deploy with IT. Includes the offline WebView2 installer. |
+          | Portable ZIP | Extract and run Local-Connect-Portable.exe. WebView2 must already be installed. |
+
+          These builds are unsigned. Compare your download with SHA256SUMS.txt. Portable and installed copies keep separate saved devices. Use only on a trusted network with permission from both users.
+
+          [Pair two PCs]($repo/blob/$tag/docs/USAGE.md) · [Hinglish guide]($repo/blob/$tag/START-HERE.md) · [Build and test results]($repo/actions/runs/$GITHUB_RUN_ID)
+          EOF
+          flags=()
+          if [[ "$VERSION" == 0.* ]]; then flags+=(--prerelease); fi
+          gh release create "$tag" "${assets[@]}" "${flags[@]}" --target "$GITHUB_SHA" \
+            --title "Local Connect $VERSION for Windows" --notes-file "$RUNNER_TEMP/notes.md"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" \
+            --jq '.assets[] | select(.state == "uploaded") | [(.digest | ltrimstr("sha256:")), .name] | join(" *")' \
+            | sort > "$RUNNER_TEMP/published.txt"
+          diff -u <(sha256sum --binary "${assets[@]}" | sort) "$RUNNER_TEMP/published.txt"
+          echo "[Local Connect $VERSION]($repo/releases/tag/$tag) · All four uploads verified." >> "$GITHUB_STEP_SUMMARY"

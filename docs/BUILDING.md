@@ -11,6 +11,41 @@ The desktop app combines a Tauri window, a React interface, Rust session service
 
 The 0.1.6 development environment used Rust 1.96.0, MSVC 14.51, Windows SDK 10.0.26100.0, Node.js 26.15.0 and npm 11.21.3. These are reference versions. [Cargo.lock](../Cargo.lock) and [package-lock.json](../apps/desktop/package-lock.json) pin the dependency graph.
 
+## Verify a download
+
+Download one package and `SHA256SUMS.txt` from the [same release](https://github.com/princeagra21/local-connect/releases). In PowerShell, run this in your download folder with your package name.
+
+~~~powershell
+$file = 'Local-Connect-Portable-0.1.6.zip'
+$hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
+if ("$hash  $file" -notin (Get-Content -LiteralPath SHA256SUMS.txt)) { throw 'Checksum mismatch' }
+"Verified $file"
+~~~
+
+This checks that the file matches the release. The preview binaries do not carry an Authenticode signature.
+
+## Build all three Windows packages
+
+~~~powershell
+git clone https://github.com/princeagra21/local-connect.git
+Set-Location local-connect
+.\scripts\Build.ps1 -TestUI
+~~~
+
+The script checks the app versions, installs locked dependencies, builds the interface, runs the Playwright layouts and Rust tests, then bundles the two installers before building the separate portable program. It checks installer metadata, reads the MSI file list and verifies every ZIP entry. Find the MSI, setup EXE, portable ZIP and `SHA256SUMS.txt` under `release/<version>/`. Omit `-TestUI` to skip Playwright locally.
+
+Tauri downloads WiX, NSIS and the offline WebView2 installer during packaging. The MSI installs for all users. The EXE installs for the current user. Both include the license and third-party notices. The portable ZIP requires WebView2 on the target PC.
+
+## GitHub Actions and releases
+
+[Windows CI and release](../.github/workflows/windows.yml) tests and packages pull requests to `main`, pushes to `main` and manual runs. The Windows job checks the packages with 7-Zip and SHA-256. Pull requests cannot publish. Pushes and manual runs retain the Windows artifact for three days.
+
+When the tested commit is still the tip of `main`, a separate job can create a GitHub release and its `vX.Y.Z` tag. It verifies the downloaded artifact, uploads exactly the three packages and checksum file, then compares GitHub's four SHA-256 digests with the local files. Versions beginning with `0.` are marked as pre-releases. Published versions are never overwritten.
+
+To ship a new version, update the workspace version and lockfile, the desktop npm version and lockfile, the Tauri version, the portable window title, [quick start](../START-HERE.md) and [notices](../THIRD-PARTY-NOTICES.txt) together. Merge the tested change to `main`. The workflow creates the tag itself. An existing tag without a release stops publication for review.
+
+For a retry, use [Actions → Windows CI and release → Run workflow](https://github.com/princeagra21/local-connect/actions/workflows/windows.yml) on `main`. A manual run on a different branch only builds and verifies the packages. Live remote sessions, clean-machine installs and upgrades remain [separate manual checks](../tests/two-pc/README.md).
+
 ## Portable build
 
 Run from the repository root.

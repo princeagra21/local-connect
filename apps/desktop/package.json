@@ -15,8 +15,8 @@
     "test": "node tests/ui.mjs",
     "screenshots": "node tests/ui.mjs --screenshots",
     "desktop": "tauri dev",
-    "portable": "tauri build --no-bundle --ci --config src-tauri/tauri.portable.conf.json",
-    "package": "tauri build --bundles nsis"
+    "portable": "tauri build --no-bundle --ci --config src-tauri/tauri.portable.conf.json -- --locked",
+    "package": "tauri build --ci -- --locked"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.10.0",

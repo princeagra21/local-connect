@@ -12,7 +12,8 @@
 </p>
 
 <p align="center">
-  <a href="docs/BUILDING.md"><strong>Build for Windows</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/princeagra21/local-connect/releases"><strong>Download for Windows</strong></a> &nbsp;·&nbsp;
+  <a href="docs/BUILDING.md">Build from source</a> &nbsp;·&nbsp;
   <a href="docs/USAGE.md">Pair two PCs</a> &nbsp;·&nbsp;
   <a href="START-HERE.md">Hinglish guide</a> &nbsp;·&nbsp;
   <a href="LICENSE">MIT license</a>
@@ -33,7 +34,17 @@
 
 <p align="center"><sub>Captured from the 0.1.6 interface with sample devices and a demonstration code. <a href="docs/BUILDING.md#reproduce-the-screenshots">Reproduce the screenshots</a></sub></p>
 
-**0.1.6 · Windows x64 · Source preview.** This repository contains the source and build instructions. The current build has passed local pairing and reconnect tests. A full session between separate physical PCs over mixed Ethernet and Wi-Fi still needs verification.
+**Windows x64 · Preview** &nbsp; [![Windows CI and release](https://github.com/princeagra21/local-connect/actions/workflows/windows.yml/badge.svg)](https://github.com/princeagra21/local-connect/actions/workflows/windows.yml)
+
+Choose one package per PC from [GitHub Releases](https://github.com/princeagra21/local-connect/releases). Local pairing and reconnect tests have passed. A full session between separate physical PCs over mixed Ethernet and Wi-Fi still needs verification.
+
+| Package | Best for | WebView2 |
+| --- | --- | --- |
+| **Setup EXE** | Installing for your Windows account | Offline installer included |
+| **MSI** | All users on a PC or an IT-managed deployment | Offline installer included |
+| **Portable ZIP** | Running from an extracted folder | Required on the PC |
+
+These preview builds are unsigned. [Check the SHA-256 hash](docs/BUILDING.md#verify-a-download) against the release before opening a download. Portable and installed copies keep separate device IDs and pairings.
 
 ## What you can do
 
@@ -44,17 +55,9 @@
 
 ## Get started
 
-Use two awake, unlocked Windows PCs on the same trusted IPv4 subnet. Both need WebView2. See [Windows build prerequisites](docs/BUILDING.md#prerequisites) before running these commands in PowerShell.
+Use two awake, unlocked Windows PCs on the same trusted IPv4 subnet. To compile your own copy, follow the [Windows build guide](docs/BUILDING.md).
 
-~~~powershell
-git clone https://github.com/princeagra21/local-connect.git
-Set-Location local-connect
-npm.cmd ci --prefix apps/desktop
-npm.cmd run portable --prefix apps/desktop
-.\scripts\Stage-Portable.ps1
-~~~
-
-1. Open **Local-Connect-Portable.exe** from the resulting `portable` folder on both PCs.
+1. Open **Local Connect** on both PCs. For the portable version, extract the full ZIP first and open **Local-Connect-Portable.exe**.
 2. On the PC you want to control, open **My ID** and check that the intended adapter says **Listening**. If Windows marks your trusted office LAN as Public, review **Trust & remember** on that PC.
 3. On the other PC, choose **Pair** beside the correct computer in **Nearby**. Match the device ID and compare all eight digits. Choose **Codes match** on the controller and **Allow future access** on the host only when they agree.
 4. Double-click the saved computer when it shows **Online**. Press **Ctrl + Alt + Shift + F** to toggle full screen or **Ctrl + Alt + Shift + Q** to disconnect.

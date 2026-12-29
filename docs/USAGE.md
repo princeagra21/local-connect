@@ -1,6 +1,6 @@
 # Use Local Connect on two Windows PCs
 
-The **host** is the PC whose screen you want to see. The **controller** is the PC at your keyboard. Both need an unlocked Windows session and the same portable build. Start with [Build on Windows](BUILDING.md) or see the [Hinglish guide](../START-HERE.md).
+The **host** is the PC whose screen you want to see. The **controller** is the PC at your keyboard. Use the same Local Connect version on both PCs. [Download a Windows release](https://github.com/princeagra21/local-connect/releases), [build from source](BUILDING.md) or see the [Hinglish guide](../START-HERE.md).
 
 ## What the list means
 
@@ -16,7 +16,7 @@ The connection label describes the interface on **your** PC. An Ethernet row can
 
 ## Pair and connect
 
-1. Choose **Quit app** from the old copy's tray menu. Extract the ZIP and run **Local-Connect-Portable.exe** from the same folder on each update. Check for **Portable 0.1.6** in the title. Both PCs need WebView2 and an awake, unlocked desktop.
+1. Choose **Quit app** from the old copy's tray menu. Use the setup EXE for your Windows account or the MSI for a machine-wide install. For portable use, extract the ZIP and run **Local-Connect-Portable.exe** from the same folder on each update. The installed and portable editions keep separate identities. Both PCs need WebView2 and an awake, unlocked desktop.
 2. On each PC you want others to find, Windows Private networks start automatically. On a known office LAN marked Public, choose **Trust & remember** once. The app then listens for pairing requests and can share its PC name, public ID and endpoint on this LAN, including after restart. If Windows asks about this app, follow your office policy. The app checks rules automatically and leaves Windows settings alone. To stop using a remembered network, open **Settings → Forget LAN**.
 3. Open **Devices** on the controller and wait a few seconds. Choose **Pair** beside the intended computer in **Nearby**. Check the displayed ID against **My ID** on that computer. Verify all eight digits on the two screens. Deny any unexpected or mismatched request. **Add Device → Find PCs** and **ID + IP** remain available as fallbacks. The typed ID remains valid after the QR closes in five minutes.
 4. After verification select **Codes match** on the controller and **Allow future access** locally on the host. Both actions must complete within one minute. The grant is directional. Use **My ID → Who can access this computer → Revoke** on the host to withdraw it. Removing an outgoing shortcut requests removal of that exact grant on the peer.
@@ -39,4 +39,4 @@ The text and file counters show successful clipboard publications and acknowledg
 - **Access removed** or **Check identity** requires checking the ID locally, removing the stale shortcut and pairing again. An offline removal stays queued until the old host acknowledges it.
 - **Locked** requires local unlock. Windows protected surfaces, elevated apps and desktop switches may block input or end the session. Reconnect only after returning to the ordinary desktop.
 - **Storage failure** on startup can indicate an unreadable DPAPI key or a different Windows account. Return to the original profile. Do not copy identity databases between PCs. Uninstall with data removal intentionally loses this identity, labels and grants. Pairing will then be required again. Revoke any outstanding old grants at the other computers.
-- For the historical installer, use Windows Installed apps for uninstall. Tauri's uninstaller provides application-data removal, and the uninstall hook removes the current user's Run entry on a full uninstall. Upgrade and uninstall behavior still need clean-profile testing.
+- For an installed copy, use Windows **Installed apps** to uninstall. Turn off launch at startup in the app first. The EXE uninstaller can also remove application data. Upgrade and uninstall behavior still need clean-profile testing.
